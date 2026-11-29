@@ -119,6 +119,8 @@ class SettingsActivity : AppCompatActivity() {
         etApiKey.setText(prefs.chatGptApiKey)
         etModel.setText(prefs.chatGptModel)
         val resolvedChat = AiRouterClient.resolveChatCompletionsEndpoint(prefs.chatGptEndpoint)
-        tvAiStatus.text = "Endpoint aktif: $resolvedChat\nKey: ${AiRouterClient.maskKey(prefs.chatGptApiKey)} • Model: ${prefs.chatGptModel}"
+        val effKey = AiRouterClient.resolveEffectiveApiKey(prefs)
+        val keyLabel = if (prefs.chatGptApiKey.isBlank() && effKey.isNotBlank()) "JWT Lisensi (${AiRouterClient.maskKey(effKey)})" else AiRouterClient.maskKey(effKey)
+        tvAiStatus.text = "Endpoint aktif: $resolvedChat\nKey: $keyLabel • Model: ${prefs.chatGptModel}"
     }
 }

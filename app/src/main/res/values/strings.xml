@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">ClestialKeyboard</string>
+    <string name="brand_short">Clestial</string>
     <string name="hero_badge">CHROME BLOCK</string>
     <string name="hero_caption">ClestialKeyboard • Hitam Putih Berkilau</string>
     <string name="title_theme">Tema</string>

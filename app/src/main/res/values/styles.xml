@@ -3,9 +3,18 @@
 
     <style name="ClestialHeaderTitle">
         <item name="android:textSize">22sp</item>
-        <item name="android:textColor">@color/fg</item>
+        <item name="android:textColor">#E8CFFF</item>
         <item name="android:fontFamily">sans-serif-black</item>
-        <item name="android:letterSpacing">0.02</item>
+        <item name="android:letterSpacing">0.03</item>
+    </style>
+
+    <style name="ClestialSectionHeader">
+        <item name="android:textSize">11sp</item>
+        <item name="android:textColor">#9E9E9E</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:letterSpacing">0.1</item>
+        <item name="android:textAllCaps">true</item>
+        <item name="android:textStyle">bold</item>
     </style>
 
     <style name="ClestialSub">
@@ -14,9 +23,10 @@
     </style>
 
     <style name="ClestialTitle">
-        <item name="android:textSize">14sp</item>
+        <item name="android:textSize">14.5sp</item>
         <item name="android:textColor">@color/fg</item>
         <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textStyle">bold</item>
     </style>
 
     <style name="ClestialDesc">
@@ -26,20 +36,19 @@
 
     <style name="ClestialCard">
         <item name="android:background">@drawable/bg_card</item>
-        <item name="android:paddingHorizontal">18dp</item>
-        <item name="android:paddingTop">14dp</item>
-        <item name="android:paddingBottom">17dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:paddingVertical">14dp</item>
     </style>
 
     <style name="ClestialBtn">
         <item name="android:background">@drawable/bg_btn</item>
-        <item name="android:textSize">13sp</item>
+        <item name="android:textSize">12.5sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/on_inv</item>
         <item name="android:gravity">center</item>
         <item name="android:paddingHorizontal">16dp</item>
-        <item name="android:paddingTop">8dp</item>
-        <item name="android:paddingBottom">11dp</item>
+        <item name="android:paddingVertical">9dp</item>
         <item name="android:clickable">true</item>
         <item name="android:focusable">true</item>
     </style>
@@ -51,14 +60,14 @@
         <item name="android:letterSpacing">0.04</item>
         <item name="android:textColor">@color/muted</item>
         <item name="android:paddingHorizontal">10dp</item>
-        <item name="android:paddingVertical">4dp</item>
+        <item name="android:paddingVertical">5dp</item>
     </style>
 
     <style name="ClestialCircleButton">
         <item name="android:background">@drawable/bg_circle</item>
         <item name="android:padding">10dp</item>
         <item name="android:scaleType">fitCenter</item>
-        <item name="android:tint">@color/fg</item>
+        <item name="android:tint">#D1A3FF</item>
     </style>
 
 </resources>

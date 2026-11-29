@@ -396,8 +396,13 @@ object AiRouterClient {
         return sanitizeProxyUrl(rawUrl) != null && resolved != Prefs.DEFAULT_CHATGPT_ENDPOINT
     }
 
+    fun resolveEffectiveApiKey(prefs: Prefs): String {
+        return prefs.chatGptApiKey.trim().ifEmpty { prefs.licenseJwtToken.trim() }
+    }
+
     fun hasConfiguredEndpoint(prefs: Prefs): Boolean {
-        if (prefs.chatGptApiKey.isNotBlank()) return true
+        if (resolveEffectiveApiKey(prefs).isNotBlank()) return true
+        if (prefs.chatGptEndpoint.contains("workers.dev", ignoreCase = true)) return true
         if (isCustomOpenAiEndpoint(prefs.chatGptEndpoint)) return true
         val proxy = sanitizeProxyUrl(prefs.aiProxyUrl)
         return proxy != null && !proxy.contains("10.0.2.2")
@@ -480,7 +485,9 @@ object AiRouterClient {
     }
 
     private fun shouldUseOpenAiCompatible(prefs: Prefs): Boolean {
-        return prefs.chatGptApiKey.isNotBlank() || isCustomOpenAiEndpoint(prefs.chatGptEndpoint)
+        return resolveEffectiveApiKey(prefs).isNotBlank() ||
+            prefs.chatGptEndpoint.contains("workers.dev", ignoreCase = true) ||
+            isCustomOpenAiEndpoint(prefs.chatGptEndpoint)
     }
 
     private fun customLegacyProxy(prefs: Prefs): String? {
@@ -490,7 +497,7 @@ object AiRouterClient {
 
     fun testConnection(prefs: Prefs, onDone: (ConnectionTestResult) -> Unit) {
         val rawEndpoint = prefs.chatGptEndpoint.trim()
-        val apiKey = prefs.chatGptApiKey.trim()
+        val apiKey = resolveEffectiveApiKey(prefs)
         if (rawEndpoint.isEmpty()) {
             onDone(ConnectionTestResult(ok = false, message = "Base URL belum diisi."))
             return
@@ -505,6 +512,7 @@ object AiRouterClient {
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = READ_TIMEOUT_MS
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "ClestialBoard/1.0")
                     if (apiKey.isNotEmpty()) {
                         setRequestProperty("Authorization", "Bearer $apiKey")
                     }
@@ -550,7 +558,7 @@ object AiRouterClient {
 
     fun askQuestion(prefs: Prefs, question: String, onDone: (TextAiResult) -> Unit) {
         if (shouldUseOpenAiCompatible(prefs)) {
-            askChatGPT(prefs.chatGptApiKey, prefs.chatGptEndpoint, prefs.chatGptModel, question, onDone)
+            askChatGPT(resolveEffectiveApiKey(prefs), prefs.chatGptEndpoint, prefs.chatGptModel, question, onDone)
             return
         }
         val base = customLegacyProxy(prefs)
@@ -564,7 +572,7 @@ object AiRouterClient {
     /** Tafsir soal cerita dengan preferensi pengguna (prioritas: ChatGPT akun/key, fallback: 9router). */
     fun parseStoryProblem(prefs: Prefs, storyText: String, onDone: (ParsedMathIntent) -> Unit) {
         if (shouldUseOpenAiCompatible(prefs)) {
-            parseStoryProblemChatGPT(prefs.chatGptApiKey, prefs.chatGptEndpoint, prefs.chatGptModel, storyText, onDone)
+            parseStoryProblemChatGPT(resolveEffectiveApiKey(prefs), prefs.chatGptEndpoint, prefs.chatGptModel, storyText, onDone)
             return
         }
         val base = customLegacyProxy(prefs)
@@ -584,7 +592,7 @@ object AiRouterClient {
         onDone: (TextAiResult) -> Unit
     ) {
         if (shouldUseOpenAiCompatible(prefs)) {
-            explainSolutionChatGPT(prefs.chatGptApiKey, prefs.chatGptEndpoint, prefs.chatGptModel, moduleId, storyText, solveResult, onDone)
+            explainSolutionChatGPT(resolveEffectiveApiKey(prefs), prefs.chatGptEndpoint, prefs.chatGptModel, moduleId, storyText, solveResult, onDone)
             return
         }
         val base = customLegacyProxy(prefs)
@@ -610,7 +618,7 @@ object AiRouterClient {
         }
         val cleanKey = apiKey.trim()
         val ep = resolveChatCompletionsEndpoint(endpoint)
-        if (cleanKey.isEmpty() && ep == Prefs.DEFAULT_CHATGPT_ENDPOINT) {
+        if (cleanKey.isEmpty() && ep.contains("api.openai.com", ignoreCase = true)) {
             onDone(TextAiResult(false, error = "Base URL / API Key AI belum diisi. Atur melalui tombol Key atau Setting/Tools."))
             return
         }
@@ -644,9 +652,9 @@ object AiRouterClient {
             onDone(TextAiResult(false, error = "Data gambar kosong."))
             return
         }
-        val cleanKey = prefs.chatGptApiKey.trim()
+        val cleanKey = resolveEffectiveApiKey(prefs)
         val ep = resolveChatCompletionsEndpoint(prefs.chatGptEndpoint)
-        if (cleanKey.isEmpty() && ep == Prefs.DEFAULT_CHATGPT_ENDPOINT) {
+        if (cleanKey.isEmpty() && ep.contains("api.openai.com", ignoreCase = true)) {
             onDone(TextAiResult(false, error = "Base URL / API Key AI belum diisi. Atur melalui tombol Key atau Setting/Tools."))
             return
         }
@@ -979,6 +987,7 @@ Cek: ${solveResult.check}
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "ClestialBoard/1.0")
                     if (apiKey.isNotBlank()) {
                         setRequestProperty("Authorization", "Bearer $apiKey")
                     }

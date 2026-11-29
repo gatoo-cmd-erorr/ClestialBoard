@@ -225,7 +225,7 @@ class MainActivity : AppCompatActivity() {
             when (tab) {
                 TAB_THEME -> R.string.title_theme
                 TAB_SHORTCUT -> R.string.title_shortcut
-                else -> R.string.app_name
+                else -> R.string.brand_short
             }
         )
 
@@ -326,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             tvStatus.setTextColor(0xFFF59E0B.toInt())
         } else if (active) {
             tvStatus.text = "Aktif (Gelembung tersamar siap di layar). Ketuk untuk buka menu."
-            tvStatus.setTextColor(0xFF10B981.toInt())
+            tvStatus.setTextColor(0xFF00FF88.toInt())
         } else {
             tvStatus.text = getString(R.string.floating_card_desc)
             tvStatus.setTextColor(ContextCompat.getColor(this, R.color.muted))

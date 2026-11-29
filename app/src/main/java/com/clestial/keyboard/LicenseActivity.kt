@@ -47,6 +47,7 @@ class LicenseActivity : AppCompatActivity() {
         // Cek jika JWT Token valid sudah tersimpan di EncryptedSharedPreferences
         val existingToken = getSavedJwtToken()
         if (!existingToken.isNullOrEmpty()) {
+            Prefs(this).licenseJwtToken = existingToken
             openMainActivity()
             return
         }
@@ -189,6 +190,7 @@ class LicenseActivity : AppCompatActivity() {
     }
 
     private fun saveJwtToken(token: String) {
+        Prefs(this).licenseJwtToken = token
         try {
             getEncryptedPrefs().edit().putString("jwt_token", token).apply()
         } catch (_: Exception) {

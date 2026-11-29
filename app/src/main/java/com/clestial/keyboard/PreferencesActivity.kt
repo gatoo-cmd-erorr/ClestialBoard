@@ -379,8 +379,10 @@ class PreferencesActivity : AppCompatActivity() {
 
         fun refreshAiSummary() {
             rowBaseUrl.findViewById<TextView>(R.id.prefDesc).text = prefs.chatGptEndpoint
+            val effective = com.clestial.keyboard.math.AiRouterClient.resolveEffectiveApiKey(prefs)
             rowApiKey.findViewById<TextView>(R.id.prefDesc).text =
-                com.clestial.keyboard.math.AiRouterClient.maskKey(prefs.chatGptApiKey)
+                if (prefs.chatGptApiKey.isBlank() && effective.isNotBlank()) "JWT Lisensi Aktif (${com.clestial.keyboard.math.AiRouterClient.maskKey(effective)})"
+                else com.clestial.keyboard.math.AiRouterClient.maskKey(effective)
             rowModel.findViewById<TextView>(R.id.prefDesc).text = prefs.chatGptModel
         }
 

@@ -5964,9 +5964,10 @@ class ClestialKeyboardView(context: Context) : View(context) {
                                     aiCursor = 0
                                     aiResult = saved.message
                                 } else if (AiRouterClient.hasConfiguredEndpoint(prefs)) {
+                                    val effKey = AiRouterClient.resolveEffectiveApiKey(prefs)
                                     aiInput = "${prefs.chatGptEndpoint}|${prefs.chatGptApiKey}|${prefs.chatGptModel}"
                                     aiCursor = aiInput.length
-                                    aiResult = "Base URL: ${prefs.chatGptEndpoint}\nKey: ${AiRouterClient.maskKey(prefs.chatGptApiKey)} | Model: ${prefs.chatGptModel}\nEdit URL|KEY|MODEL lalu tekan Enter."
+                                    aiResult = "Base URL: ${prefs.chatGptEndpoint}\nKey: ${AiRouterClient.maskKey(effKey)} | Model: ${prefs.chatGptModel}\nEdit URL|KEY|MODEL lalu tekan Enter."
                                 } else {
                                     aiInput = "https://"
                                     aiCursor = aiInput.length

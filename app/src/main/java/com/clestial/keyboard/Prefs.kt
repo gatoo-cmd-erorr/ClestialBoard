@@ -32,6 +32,10 @@ class Prefs(context: Context) {
                 .putBoolean(KEY_CLIP_HISTORY_MIGRATED, true)
                 .apply()
         }
+        val curEp = readString(KEY_CHATGPT_ENDPOINT, "")
+        if (curEp == "https://api.openai.com/v1/chat/completions" && readString(KEY_CHATGPT_API_KEY, "").isBlank()) {
+            sp.edit().putString(KEY_CHATGPT_ENDPOINT, DEFAULT_CHATGPT_ENDPOINT).apply()
+        }
     }
 
     // ------------------------------------------------------------ Pembaca aman
@@ -221,7 +225,14 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_CHATGPT_MODEL, value.trim().ifEmpty { DEFAULT_CHATGPT_MODEL }).apply()
         }
 
-    /** Endpoint API Chat Completions (default: https://api.openai.com/v1/chat/completions). */
+    /** Token JWT lisensi aktif untuk autentikasi otomatis ke Cloudflare Worker AI. */
+    var licenseJwtToken: String
+        get() = readString(KEY_LICENSE_JWT_TOKEN, "")
+        set(value) {
+            sp.edit().putString(KEY_LICENSE_JWT_TOKEN, value.trim()).apply()
+        }
+
+    /** Endpoint API Chat Completions (default: Cloudflare Worker AI Gateway). */
     var chatGptEndpoint: String
         get() = readString(KEY_CHATGPT_ENDPOINT, DEFAULT_CHATGPT_ENDPOINT)
         set(value) {
@@ -535,8 +546,9 @@ class Prefs(context: Context) {
         private const val KEY_CHATGPT_API_KEY = "chatgpt_api_key"
         private const val KEY_CHATGPT_MODEL = "chatgpt_model"
         private const val KEY_CHATGPT_ENDPOINT = "chatgpt_endpoint"
+        private const val KEY_LICENSE_JWT_TOKEN = "license_jwt_token"
         const val DEFAULT_CHATGPT_MODEL = "ag/gemini-3.8-flash-high"
-        const val DEFAULT_CHATGPT_ENDPOINT = "https://api.openai.com/v1/chat/completions"
+        const val DEFAULT_CHATGPT_ENDPOINT = "https://celestial-api.lammaganteng.workers.dev/v1/chat/completions"
         const val KEY_FLOATING_ENABLED = "floating_enabled"
         const val KEY_FLOATING_OPACITY = "floating_opacity"
         const val KEY_FLOATING_SIZE = "floating_size_dp"
