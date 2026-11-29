@@ -2,19 +2,19 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_selected="true">
         <shape android:shape="rectangle">
-            <solid android:color="#2563EB" />
+            <solid android:color="#5B21B6" />
             <stroke
-                android:width="1dp"
-                android:color="#60A5FA" />
+                android:width="1.2dp"
+                android:color="#D1A3FF" />
             <corners android:radius="10dp" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#1E293B" />
+            <solid android:color="#1E1B24" />
             <stroke
                 android:width="1dp"
-                android:color="#334155" />
+                android:color="#3A2C45" />
             <corners android:radius="10dp" />
         </shape>
     </item>

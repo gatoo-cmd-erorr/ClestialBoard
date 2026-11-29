@@ -571,7 +571,7 @@
                     android:stateListAnimator="@null"
                     android:text="🔑 Key"
                     android:textAllCaps="false"
-                    android:textColor="#38BDF8"
+                    android:textColor="#D1A3FF"
                     android:textSize="11sp" />
 
                 <View
@@ -665,7 +665,7 @@
                         android:stateListAnimator="@null"
                         android:text="Tes"
                         android:textAllCaps="false"
-                        android:textColor="#38BDF8"
+                        android:textColor="#D1A3FF"
                         android:textSize="11sp"
                         android:textStyle="bold" />
 
@@ -761,7 +761,7 @@
                 android:stateListAnimator="@null"
                 android:text="📋 Salin Jawaban AI"
                 android:textAllCaps="false"
-                android:textColor="#38BDF8"
+                android:textColor="#D1A3FF"
                 android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -864,7 +864,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="220dp"
                 android:layout_marginTop="4dp"
-                android:background="#0B1120" />
+                android:background="#121016" />
         </LinearLayout>
 
         <!-- Tab 3: Kalkulator Umum/Kombinasi & SMP 9 Math Solver -->
@@ -1082,7 +1082,7 @@
                     android:stateListAnimator="@null"
                     android:text="📋 Salin Jawaban &amp; Langkah"
                     android:textAllCaps="false"
-                    android:textColor="#38BDF8"
+                    android:textColor="#D1A3FF"
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -1126,7 +1126,7 @@
                     android:stateListAnimator="@null"
                     android:text="Aktifkan Izin"
                     android:textAllCaps="false"
-                    android:textColor="#38BDF8"
+                    android:textColor="#D1A3FF"
                     android:textSize="10.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
@@ -1365,7 +1365,7 @@
                 android:stateListAnimator="@null"
                 android:text="📋 Salin Hasil &amp; Penjelasan"
                 android:textAllCaps="false"
-                android:textColor="#38BDF8"
+                android:textColor="#D1A3FF"
                 android:textSize="11.5sp"
                 android:textStyle="bold" />
         </LinearLayout>

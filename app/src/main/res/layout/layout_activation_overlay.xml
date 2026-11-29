@@ -66,17 +66,17 @@
         android:paddingHorizontal="24dp">
 
         <FrameLayout
-            android:layout_width="216dp"
-            android:layout_height="216dp"
+            android:layout_width="256dp"
+            android:layout_height="220dp"
             android:background="@drawable/bg_activation_halo"
             android:clipChildren="false"
             android:clipToPadding="false">
 
-            <!-- Wadah Animasi 150dp dengan CircleView GradientDrawable & Icon Power 64dp Putih -->
+            <!-- Wadah Animasi Flipper L3_Lab_research + Rotating Glow Ring -->
             <FrameLayout
                 android:id="@+id/activationAnimContainer"
-                android:layout_width="150dp"
-                android:layout_height="150dp"
+                android:layout_width="276dp"
+                android:layout_height="168dp"
                 android:layout_gravity="center"
                 android:clickable="true"
                 android:clipChildren="false"
@@ -85,20 +85,30 @@
 
                 <View
                     android:id="@+id/activationCircleView"
-                    android:layout_width="136dp"
-                    android:layout_height="136dp"
+                    android:layout_width="160dp"
+                    android:layout_height="160dp"
                     android:layout_gravity="center"
                     android:background="@drawable/bg_activation_circle" />
 
-                <ImageView
-                    android:id="@+id/activationPowerIcon"
-                    android:layout_width="64dp"
-                    android:layout_height="64dp"
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="264dp"
+                    android:layout_height="116dp"
                     android:layout_gravity="center"
-                    android:contentDescription="Power AI Icon"
-                    android:src="@drawable/ic_power"
-                    android:tint="#FFFFFF"
-                    app:tint="#FFFFFF" />
+                    app:cardBackgroundColor="#D1A3FF"
+                    app:cardCornerRadius="16dp"
+                    app:cardElevation="8dp"
+                    app:strokeColor="#3A2C45"
+                    app:strokeWidth="2dp">
+
+                    <ImageView
+                        android:id="@+id/activationAnimationView"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent"
+                        android:contentDescription="Animasi Dolphy Lab"
+                        android:padding="4dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/animation" />
+                </com.google.android.material.card.MaterialCardView>
             </FrameLayout>
         </FrameLayout>
 
@@ -132,7 +142,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:gravity="center"
-            android:text="Ketuk ikon daya atau Batalkan untuk kembali"
+            android:text="Ketuk layar animasi atau Batalkan untuk kembali"
             android:textColor="#9E9E9E"
             android:textSize="12sp" />
     </LinearLayout>

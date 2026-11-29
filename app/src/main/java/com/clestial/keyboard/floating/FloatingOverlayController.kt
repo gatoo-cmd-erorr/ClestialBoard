@@ -19,6 +19,9 @@ import android.animation.Animator
 import android.animation.ArgbEvaluator
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.graphics.ImageDecoder
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
 import android.view.GestureDetector
@@ -1816,9 +1819,42 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         actView.findViewById<View>(R.id.btnActivationBack)?.setOnClickListener(cancelClick)
         actView.findViewById<View>(R.id.btnActivationCancel)?.setOnClickListener(cancelClick)
         actView.findViewById<View>(R.id.activationAnimContainer)?.setOnClickListener(cancelClick)
+        actView.findViewById<ImageView>(R.id.activationAnimationView)?.let {
+            loadActivationWebpLoop(it, startNow = false)
+        }
 
         activationOverlayView = actView
         activationOverlayParams = params
+    }
+
+    /**
+     * Memuat animasi WebP Flipper (animation.webp) ke ImageView dan memastikannya berputar looping terus-menerus.
+     */
+    private fun loadActivationWebpLoop(imageView: ImageView, startNow: Boolean) {
+        val current = imageView.drawable
+        if (current is Animatable) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && current is AnimatedImageDrawable) {
+                current.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            }
+            if (startNow) current.start() else current.stop()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                val source = ImageDecoder.createSource(context.resources, R.drawable.animation)
+                val decoded = ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                imageView.setImageDrawable(decoded)
+                if (decoded is AnimatedImageDrawable) {
+                    decoded.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                    if (startNow) decoded.start() else decoded.stop()
+                }
+                return
+            } catch (_: Exception) {
+            }
+        }
+        imageView.setImageResource(R.drawable.animation)
     }
 
     /**
@@ -1826,6 +1862,12 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
      */
     fun startDynamicAnimation(circleView: View, iconView: View) {
         stopDynamicAnimation(circleView, iconView)
+
+        if (iconView is ImageView && iconView.id == R.id.activationAnimationView) {
+            loadActivationWebpLoop(iconView, startNow = true)
+        } else if (iconView is ImageView) {
+            (iconView.drawable as? Animatable)?.start()
+        }
 
         val rotationAnimator = ObjectAnimator.ofFloat(circleView, "rotation", 0f, 360f).apply {
             duration = 2000L
@@ -1854,12 +1896,13 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             }
         }
 
-        val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, 1.12f).apply {
+        val pulseMax = if (iconView.id == R.id.activationAnimationView) 1.03f else 1.12f
+        val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, pulseMax).apply {
             duration = 1000L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
         }
-        val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, 1.12f).apply {
+        val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, pulseMax).apply {
             duration = 1000L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
@@ -1881,11 +1924,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         activeAnimators.clear()
 
         val targetCircle = circleView ?: activationOverlayView?.findViewById<View>(R.id.activationCircleView)
-        val targetIcon = iconView ?: activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
+        val targetIcon = iconView ?: activationOverlayView?.findViewById<View>(R.id.activationAnimationView)
 
         targetCircle?.rotation = 0f
         (targetCircle?.background as? GradientDrawable)?.setColor(Color.parseColor("#3A2C45"))
         targetIcon?.let {
+            if (it is ImageView) {
+                (it.drawable as? Animatable)?.stop()
+            }
             it.scaleX = 1f
             it.scaleY = 1f
         }
@@ -1893,7 +1939,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
     private fun hideActivationOverlayOnly() {
         val circle = activationOverlayView?.findViewById<View>(R.id.activationCircleView)
-        val icon = activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
+        val icon = activationOverlayView?.findViewById<View>(R.id.activationAnimationView)
         stopDynamicAnimation(circle, icon)
         activationOverlayView?.let { v ->
             v.visibility = View.GONE
@@ -1926,7 +1972,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val actParams = activationOverlayParams ?: return
 
         val circleView = actView.findViewById<View>(R.id.activationCircleView)
-        val iconView = actView.findViewById<View>(R.id.activationPowerIcon)
+        val iconView = actView.findViewById<View>(R.id.activationAnimationView)
         val tvStatus = actView.findViewById<TextView>(R.id.tvActivationStatus)
 
         // Sembunyikan popup list, tampilkan activation overlay
@@ -1978,7 +2024,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 showMainMenu()
             }
             pendingAutoSolveFallbackRunnable = fallbackRunnable
-            mainHandler.postDelayed(fallbackRunnable, 2400L)
+            mainHandler.postDelayed(fallbackRunnable, 4500L)
         }
     }
 
