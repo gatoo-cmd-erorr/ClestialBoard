@@ -29,6 +29,11 @@ class SettingsActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
 
+        val version = (try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }) ?: "1.0.0"
         val tvVersion = findViewById<TextView>(R.id.aboutVersion)
         tvVersion.text = getString(R.string.version_fmt, version)
 
