@@ -4,9 +4,14 @@
     android:id="@+id/activationOverlayRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#E6121216"
+    android:background="#EB0E0B12"
     android:clickable="true"
     android:focusable="true">
+
+    <!-- Latar belakang Dolphy ASCII gelap redup di balik layar aktivasi -->
+    <com.clestial.keyboard.floating.DolphyAsciiBackdropView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
     <!-- Top Header ala VPN / Dolphy TV Be Gone -->
     <LinearLayout
@@ -54,7 +59,7 @@
             android:layout_height="40dp" />
     </LinearLayout>
 
-    <!-- Konten Tengah: Halo + Wadah Animasi 150dp + Status -->
+    <!-- Konten Tengah: Lingkaran Gerigi Morphing Ungu Pastel + Tombol Power VPN di Tengah -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -66,57 +71,37 @@
         android:paddingHorizontal="24dp">
 
         <FrameLayout
-            android:layout_width="256dp"
-            android:layout_height="220dp"
-            android:background="@drawable/bg_activation_halo"
+            android:id="@+id/activationAnimContainer"
+            android:layout_width="228dp"
+            android:layout_height="228dp"
+            android:layout_gravity="center"
+            android:clickable="true"
             android:clipChildren="false"
-            android:clipToPadding="false">
+            android:clipToPadding="false"
+            android:focusable="true">
 
-            <!-- Wadah Animasi Flipper L3_Lab_research + Rotating Glow Ring -->
-            <FrameLayout
-                android:id="@+id/activationAnimContainer"
-                android:layout_width="276dp"
-                android:layout_height="168dp"
+            <com.clestial.keyboard.floating.DolphyMorphView
+                android:id="@+id/activationCircleView"
+                android:layout_width="224dp"
+                android:layout_height="224dp"
+                android:layout_gravity="center" />
+
+            <ImageView
+                android:id="@+id/activationPowerIcon"
+                android:layout_width="58dp"
+                android:layout_height="58dp"
                 android:layout_gravity="center"
-                android:clickable="true"
-                android:clipChildren="false"
-                android:clipToPadding="false"
-                android:focusable="true">
-
-                <View
-                    android:id="@+id/activationCircleView"
-                    android:layout_width="160dp"
-                    android:layout_height="160dp"
-                    android:layout_gravity="center"
-                    android:background="@drawable/bg_activation_circle" />
-
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="264dp"
-                    android:layout_height="116dp"
-                    android:layout_gravity="center"
-                    app:cardBackgroundColor="#D1A3FF"
-                    app:cardCornerRadius="16dp"
-                    app:cardElevation="8dp"
-                    app:strokeColor="#3A2C45"
-                    app:strokeWidth="2dp">
-
-                    <ImageView
-                        android:id="@+id/activationAnimationView"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:contentDescription="Animasi Dolphy Lab"
-                        android:padding="4dp"
-                        android:scaleType="fitCenter"
-                        android:src="@drawable/animation" />
-                </com.google.android.material.card.MaterialCardView>
-            </FrameLayout>
+                android:contentDescription="Power AI Icon"
+                android:src="@drawable/ic_power"
+                android:tint="#1A1423"
+                app:tint="#1A1423" />
         </FrameLayout>
 
         <TextView
             android:id="@+id/tvActivationModeLabel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="28dp"
+            android:layout_marginTop="24dp"
             android:fontFamily="monospace"
             android:letterSpacing="0.08"
             android:text="CELESTIAL • NEURAL SHIELD"
@@ -142,7 +127,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:gravity="center"
-            android:text="Ketuk layar animasi atau Batalkan untuk kembali"
+            android:text="Ketuk tombol power atau Batalkan untuk berhenti"
             android:textColor="#9E9E9E"
             android:textSize="12sp" />
     </LinearLayout>
@@ -160,7 +145,7 @@
         android:stateListAnimator="@null"
         android:text="Batalkan"
         android:textAllCaps="false"
-        android:textColor="#E2E8F0"
+        android:textColor="#E8CFFF"
         android:textSize="13sp"
         android:textStyle="bold" />
 

@@ -52,7 +52,6 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.FileProvider
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.R
-import com.clestial.keyboard.loadLoopingWebp
 import com.clestial.keyboard.autoanswer.AbcdSolutionResult
 import com.clestial.keyboard.autoanswer.AbcdSolver
 import com.clestial.keyboard.autoanswer.AutoScannerService
@@ -1818,24 +1817,36 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         actView.findViewById<View>(R.id.btnActivationBack)?.setOnClickListener(cancelClick)
         actView.findViewById<View>(R.id.btnActivationCancel)?.setOnClickListener(cancelClick)
         actView.findViewById<View>(R.id.activationAnimContainer)?.setOnClickListener(cancelClick)
-        actView.findViewById<ImageView>(R.id.activationAnimationView)?.let {
-            loadLoopingWebp(it, R.drawable.animation, startNow = false)
-        }
 
         activationOverlayView = actView
         activationOverlayParams = params
     }
 
     /**
-     * Animasi dinamis rotasi 360 derajat dan perubahan warna GradientDrawable (Ungu -> Hijau Neon -> Ungu).
+     * Animasi dinamis bergaya Dolphy VPN:
+     * - Jika target adalah DolphyMorphView: ubah bentuk lingkaran gerigi <-> pentagon <-> clover berputar mulus berwarna ungu pastel (#E8CFFF).
+     * - Jika target adalah indikator mini (aiProgressCircle): rotasi 360° dengan cycling warna ungu (#3A2C45 -> #D1A3FF -> #3A2C45).
      */
     fun startDynamicAnimation(circleView: View, iconView: View) {
         stopDynamicAnimation(circleView, iconView)
 
-        if (iconView is ImageView && iconView.id == R.id.activationAnimationView) {
-            loadLoopingWebp(iconView, R.drawable.animation, startNow = true)
-        } else if (iconView is ImageView) {
-            (iconView.drawable as? Animatable)?.start()
+        if (circleView is DolphyMorphView) {
+            circleView.startMorphAnimation()
+            val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, 1.05f).apply {
+                duration = 950L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, 1.05f).apply {
+                duration = 950L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            activeAnimators.add(pulseX)
+            activeAnimators.add(pulseY)
+            pulseX.start()
+            pulseY.start()
+            return
         }
 
         val rotationAnimator = ObjectAnimator.ofFloat(circleView, "rotation", 0f, 360f).apply {
@@ -1849,14 +1860,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             circleView.background = it
         }
         val colorStart = Color.parseColor("#3A2C45")
-        val colorMid = Color.parseColor("#00FF88")
+        val colorMid = Color.parseColor("#D1A3FF")
         val colorAnimator = ValueAnimator.ofObject(
             ArgbEvaluator(),
             colorStart,
             colorMid,
             colorStart
         ).apply {
-            duration = 3000L
+            duration = 2400L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
             addUpdateListener { animator ->
@@ -1865,13 +1876,12 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             }
         }
 
-        val pulseMax = if (iconView.id == R.id.activationAnimationView) 1.03f else 1.12f
-        val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, pulseMax).apply {
+        val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, 1.12f).apply {
             duration = 1000L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
         }
-        val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, pulseMax).apply {
+        val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, 1.12f).apply {
             duration = 1000L
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.REVERSE
@@ -1893,10 +1903,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         activeAnimators.clear()
 
         val targetCircle = circleView ?: activationOverlayView?.findViewById<View>(R.id.activationCircleView)
-        val targetIcon = iconView ?: activationOverlayView?.findViewById<View>(R.id.activationAnimationView)
+        val targetIcon = iconView ?: activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
 
-        targetCircle?.rotation = 0f
-        (targetCircle?.background as? GradientDrawable)?.setColor(Color.parseColor("#3A2C45"))
+        if (targetCircle is DolphyMorphView) {
+            targetCircle.stopMorphAnimation()
+        } else {
+            targetCircle?.rotation = 0f
+            (targetCircle?.background as? GradientDrawable)?.setColor(Color.parseColor("#3A2C45"))
+        }
         targetIcon?.let {
             if (it is ImageView) {
                 (it.drawable as? Animatable)?.stop()
@@ -1908,7 +1922,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
     private fun hideActivationOverlayOnly() {
         val circle = activationOverlayView?.findViewById<View>(R.id.activationCircleView)
-        val icon = activationOverlayView?.findViewById<View>(R.id.activationAnimationView)
+        val icon = activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
         stopDynamicAnimation(circle, icon)
         activationOverlayView?.let { v ->
             v.visibility = View.GONE
@@ -1941,7 +1955,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val actParams = activationOverlayParams ?: return
 
         val circleView = actView.findViewById<View>(R.id.activationCircleView)
-        val iconView = actView.findViewById<View>(R.id.activationAnimationView)
+        val iconView = actView.findViewById<View>(R.id.activationPowerIcon)
         val tvStatus = actView.findViewById<TextView>(R.id.tvActivationStatus)
 
         // Sembunyikan popup list, tampilkan activation overlay
