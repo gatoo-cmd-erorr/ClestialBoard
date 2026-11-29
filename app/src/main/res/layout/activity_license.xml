@@ -1,24 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="#121016"
-    android:fillViewport="true">
+    android:fillViewport="true"
+    android:scrollbars="none">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
         android:orientation="vertical"
-        android:padding="24dp">
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="24dp">
 
+        <!-- Logo Glowing Clestial (Sesuai Referensi & Header Aplikasi) -->
+        <TextView
+            android:id="@+id/tvLicenseLogo"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="6dp"
+            android:shadowColor="#B3D1A3FF"
+            android:shadowDx="0"
+            android:shadowDy="0"
+            android:shadowRadius="12"
+            android:text="@string/brand_short"
+            android:textColor="#F5EAFF"
+            android:textSize="32sp"
+            android:textStyle="bold|italic" />
+
+        <!-- Poster Mini Flipper Zero (L3_Lab_research_128x54) -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="120dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="16dp"
+            app:cardBackgroundColor="#D1A3FF"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="0dp"
+            app:strokeColor="#3A2C45"
+            app:strokeWidth="1.2dp">
+
+            <ImageView
+                android:id="@+id/licenseBannerImage"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@string/brand_short"
+                android:padding="3dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/animation" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Kartu Aktivasi Gaya Dolphy -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_license_card"
-            android:elevation="8dp"
             android:orientation="vertical"
-            android:padding="24dp">
+            android:padding="20dp">
 
             <!-- Header Badge -->
             <LinearLayout
@@ -29,84 +72,109 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="12dp"
-                android:paddingVertical="6dp">
+                android:paddingVertical="5dp">
 
                 <View
-                    android:layout_width="8dp"
-                    android:layout_height="8dp"
+                    android:layout_width="7dp"
+                    android:layout_height="7dp"
                     android:layout_marginEnd="6dp"
                     android:background="@drawable/bg_circle"
-                    android:backgroundTint="#10B981" />
+                    android:backgroundTint="#00FF88" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:letterSpacing="0.08"
                     android:text="DEVICE BINDING SECURITY"
-                    android:textColor="#C084FC"
-                    android:textSize="11sp"
+                    android:textColor="#E8CFFF"
+                    android:textSize="10.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Title -->
             <TextView
                 android:id="@+id/tvLicenseTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_horizontal"
-                android:layout_marginTop="16dp"
-                android:text="Enterprise Subscription"
-                android:textColor="#F8FAFC"
+                android:layout_marginTop="14dp"
+                android:text="Aktivasi Lisensi"
+                android:textColor="#FFFFFF"
                 android:textSize="20sp"
                 android:textStyle="bold" />
 
-            <!-- Subtitle -->
             <TextView
                 android:id="@+id/tvLicenseSubtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_horizontal"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="4dp"
                 android:gravity="center"
-                android:text="Masukkan kunci langganan untuk mengaktifkan aplikasi pada perangkat ini."
-                android:textColor="#94A3B8"
-                android:textSize="13sp" />
+                android:text="Masukkan kunci langganan untuk mengakses Clestial Keyboard &amp; AI."
+                android:textColor="#9E9E9E"
+                android:textSize="12.5sp" />
 
             <!-- Device ID Display -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="18dp"
                 android:background="@drawable/bg_floating_input"
-                android:orientation="vertical"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
                 android:padding="12dp">
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Terikat ke Perangkat:"
-                    android:textColor="#64748B"
-                    android:textSize="11sp" />
+                <FrameLayout
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_dolphy_badge_circle">
 
-                <TextView
-                    android:id="@+id/tvDeviceId"
-                    android:layout_width="wrap_content"
+                    <ImageView
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_phone"
+                        android:tint="#1A1423" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:fontFamily="monospace"
-                    android:text="ANDROID_ID: Memuat..."
-                    android:textColor="#10B981"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Terikat ke Perangkat"
+                        android:textColor="#9E9E9E"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tvDeviceId"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:fontFamily="monospace"
+                        android:text="Memuat..."
+                        android:textColor="#00FF88"
+                        android:textSize="12.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
 
             <!-- Label Key -->
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:text="Subscription Key"
-                android:textColor="#CBD5E1"
-                android:textSize="12sp"
+                android:layout_marginStart="2dp"
+                android:layout_marginTop="16dp"
+                android:letterSpacing="0.04"
+                android:text="SUBSCRIPTION KEY"
+                android:textColor="#9E9E9E"
+                android:textSize="11sp"
                 android:textStyle="bold" />
 
             <!-- Input Key -->
@@ -116,12 +184,13 @@
                 android:layout_height="48dp"
                 android:layout_marginTop="6dp"
                 android:background="@drawable/bg_license_input"
-                android:hint="Masukkan kunci langganan..."
+                android:fontFamily="monospace"
+                android:hint="Contoh: PRO-1234"
                 android:inputType="textVisiblePassword|textNoSuggestions"
                 android:maxLines="1"
                 android:paddingHorizontal="14dp"
                 android:textColor="#FFFFFF"
-                android:textColorHint="#64748B"
+                android:textColorHint="#6E667A"
                 android:textSize="14sp" />
 
             <!-- Button Aktivasi -->
@@ -129,12 +198,12 @@
                 android:id="@+id/btnActivate"
                 android:layout_width="match_parent"
                 android:layout_height="48dp"
-                android:layout_marginTop="22dp"
+                android:layout_marginTop="18dp"
                 android:background="@drawable/bg_license_btn"
                 android:stateListAnimator="@null"
                 android:text="Aktivasi"
                 android:textAllCaps="false"
-                android:textColor="#FFFFFF"
+                android:textColor="#121016"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -146,17 +215,16 @@
                 android:layout_gravity="center_horizontal"
                 android:layout_marginTop="14dp"
                 android:indeterminate="true"
-                android:indeterminateTint="#10B981"
+                android:indeterminateTint="#D1A3FF"
                 android:visibility="gone" />
 
-            <!-- Footer Compliance Info -->
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
+                android:layout_marginTop="16dp"
                 android:gravity="center"
-                android:text="Dilindungi oleh Enterprise Security Manager.\n1 Lisensi hanya valid untuk 1 perangkat fisik."
-                android:textColor="#64748B"
+                android:text="Enterprise Security Manager • 1 lisensi untuk 1 perangkat fisik"
+                android:textColor="#6E667A"
                 android:textSize="11sp" />
 
         </LinearLayout>

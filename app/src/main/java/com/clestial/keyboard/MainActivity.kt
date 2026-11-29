@@ -86,6 +86,12 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshStatus()
+        findViewById<ImageView>(R.id.heroBannerImage)?.let {
+            loadLoopingWebp(it, R.drawable.animation, startNow = true)
+        }
+        findViewById<ImageView>(R.id.themeBannerImage)?.let {
+            loadLoopingWebp(it, R.drawable.animation, startNow = true)
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -98,8 +104,6 @@ class MainActivity : AppCompatActivity() {
         screenHome = findViewById(R.id.screenHome)
         screenTheme = findViewById(R.id.screenTheme)
         screenShortcut = findViewById(R.id.screenShortcut)
-
-        findViewById<View>(R.id.heroCard)?.clipToOutline = true
 
         navPill = findViewById(R.id.navPill)
         navHome = findViewById(R.id.navHome)
@@ -131,24 +135,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupListeners() {
         // Trigger Rahasia: 7x tap judul dalam 3 detik untuk membuka Hidden Admin Panel
-        var titleTapCount = 0
-        var titleFirstTapTime = 0L
-        tvTitle.setOnClickListener {
-            val now = System.currentTimeMillis()
-            if (now - titleFirstTapTime > 3000) {
-                titleTapCount = 1
-                titleFirstTapTime = now
-            } else {
-                titleTapCount++
-            }
-
-            if (titleTapCount >= 7) {
-                titleTapCount = 0
-                titleFirstTapTime = 0L
-                Toast.makeText(this, "Akses Admin Terbuka!", Toast.LENGTH_SHORT).show()
-                startActivity(Intent(this, AdminPanelActivity::class.java))
-            }
-        }
+        tvTitle.attachAdminSecretTap(showCountdownToast = true)
 
         findViewById<View>(R.id.btnSettings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))

@@ -19,9 +19,7 @@ import android.animation.Animator
 import android.animation.ArgbEvaluator
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
-import android.graphics.ImageDecoder
 import android.graphics.drawable.Animatable
-import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
 import android.view.GestureDetector
@@ -54,6 +52,7 @@ import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.FileProvider
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.R
+import com.clestial.keyboard.loadLoopingWebp
 import com.clestial.keyboard.autoanswer.AbcdSolutionResult
 import com.clestial.keyboard.autoanswer.AbcdSolver
 import com.clestial.keyboard.autoanswer.AutoScannerService
@@ -1820,41 +1819,11 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         actView.findViewById<View>(R.id.btnActivationCancel)?.setOnClickListener(cancelClick)
         actView.findViewById<View>(R.id.activationAnimContainer)?.setOnClickListener(cancelClick)
         actView.findViewById<ImageView>(R.id.activationAnimationView)?.let {
-            loadActivationWebpLoop(it, startNow = false)
+            loadLoopingWebp(it, R.drawable.animation, startNow = false)
         }
 
         activationOverlayView = actView
         activationOverlayParams = params
-    }
-
-    /**
-     * Memuat animasi WebP Flipper (animation.webp) ke ImageView dan memastikannya berputar looping terus-menerus.
-     */
-    private fun loadActivationWebpLoop(imageView: ImageView, startNow: Boolean) {
-        val current = imageView.drawable
-        if (current is Animatable) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && current is AnimatedImageDrawable) {
-                current.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-            }
-            if (startNow) current.start() else current.stop()
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                val source = ImageDecoder.createSource(context.resources, R.drawable.animation)
-                val decoded = ImageDecoder.decodeDrawable(source) { decoder, _, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-                imageView.setImageDrawable(decoded)
-                if (decoded is AnimatedImageDrawable) {
-                    decoded.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
-                    if (startNow) decoded.start() else decoded.stop()
-                }
-                return
-            } catch (_: Exception) {
-            }
-        }
-        imageView.setImageResource(R.drawable.animation)
     }
 
     /**
@@ -1864,7 +1833,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         stopDynamicAnimation(circleView, iconView)
 
         if (iconView is ImageView && iconView.id == R.id.activationAnimationView) {
-            loadActivationWebpLoop(iconView, startNow = true)
+            loadLoopingWebp(iconView, R.drawable.animation, startNow = true)
         } else if (iconView is ImageView) {
             (iconView.drawable as? Animatable)?.start()
         }

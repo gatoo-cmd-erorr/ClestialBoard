@@ -66,17 +66,27 @@
                 android:paddingTop="6dp"
                 android:paddingBottom="20dp">
 
-                <!-- Poster Video Animasi ASCII & Pixel Cyber Dolphin -->
-                <FrameLayout
+                <!-- Poster Video Animasi Flipper Zero (L3_Lab_research_128x54) -->
+                <com.google.android.material.card.MaterialCardView
                     android:id="@+id/heroCard"
                     android:layout_width="match_parent"
-                    android:layout_height="164dp"
-                    android:layout_marginBottom="16dp">
+                    android:layout_height="146dp"
+                    android:layout_marginBottom="16dp"
+                    app:cardBackgroundColor="#D1A3FF"
+                    app:cardCornerRadius="16dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="#3A2C45"
+                    app:strokeWidth="1.2dp">
 
-                    <com.clestial.keyboard.CyberAsciiBannerView
+                    <ImageView
+                        android:id="@+id/heroBannerImage"
                         android:layout_width="match_parent"
-                        android:layout_height="match_parent" />
-                </FrameLayout>
+                        android:layout_height="match_parent"
+                        android:contentDescription="@string/brand_short"
+                        android:padding="3dp"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/animation" />
+                </com.google.android.material.card.MaterialCardView>
 
                 <!-- Section 1: KEYBOARD & SETUP -->
                 <TextView
@@ -767,10 +777,25 @@
                         android:layout_height="wrap_content"
                         android:text="@string/preview_title" />
 
-                    <com.clestial.keyboard.CyberAsciiBannerView
+                    <com.google.android.material.card.MaterialCardView
                         android:layout_width="match_parent"
-                        android:layout_height="120dp"
-                        android:layout_marginTop="10dp" />
+                        android:layout_height="130dp"
+                        android:layout_marginTop="10dp"
+                        app:cardBackgroundColor="#D1A3FF"
+                        app:cardCornerRadius="14dp"
+                        app:cardElevation="0dp"
+                        app:strokeColor="#3A2C45"
+                        app:strokeWidth="1dp">
+
+                        <ImageView
+                            android:id="@+id/themeBannerImage"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:contentDescription="@string/preview_title"
+                            android:padding="3dp"
+                            android:scaleType="fitCenter"
+                            android:src="@drawable/animation" />
+                    </com.google.android.material.card.MaterialCardView>
 
                     <TextView
                         android:id="@+id/themeStatus"

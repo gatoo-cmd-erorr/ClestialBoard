@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -53,6 +54,12 @@ class LicenseActivity : AppCompatActivity() {
         }
 
         setContentView(R.layout.activity_license)
+        applySystemBars()
+
+        findViewById<ImageView>(R.id.licenseBannerImage)?.let {
+            loadLoopingWebp(it, R.drawable.animation, startNow = true)
+        }
+        findViewById<View>(R.id.tvLicenseLogo)?.attachAdminSecretTap(showCountdownToast = true)
 
         etSubscriptionKey = findViewById(R.id.etSubscriptionKey)
         btnActivate = findViewById(R.id.btnActivate)
