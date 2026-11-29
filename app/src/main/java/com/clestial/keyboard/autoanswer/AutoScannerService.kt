@@ -111,7 +111,7 @@ class AutoScannerService : AccessibilityService() {
         }
 
         if (!prefs.autoAnswerEnabled) return
-        if (!isContinuousRunning && prefs.autoAnswerMode != Prefs.MODE_AUTO_CLICK) return
+        if (!isContinuousRunning) return
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -482,14 +482,13 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun needsFallbackScroll(nodes: List<ScannedNode>, question: AbcdQuestion?): Boolean {
-        if (nodes.isEmpty()) return true
+        if (nodes.isEmpty() || question == null) return false
         val hasEllipsis = nodes.any {
             it.text.endsWith("...") || it.text.endsWith("…")
         }
         if (hasEllipsis) return true
         val totalChars = nodes.sumOf { it.text.length }
-        if (totalChars < 80 || nodes.size < 4) return true
-        if (question == null || question.options.size < 2) return true
+        if (question.options.size in 1..3 && totalChars < 600) return true
         return false
     }
 

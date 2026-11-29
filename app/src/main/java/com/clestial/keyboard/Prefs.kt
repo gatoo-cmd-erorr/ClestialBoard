@@ -250,7 +250,7 @@ class Prefs(context: Context) {
 
     /** Fitur Auto Jawab Soal ABCD / Otomatis Pindai Layar aktif. */
     var autoAnswerEnabled: Boolean
-        get() = readBool(KEY_AUTO_ANSWER_ENABLED, true)
+        get() = readBool(KEY_AUTO_ANSWER_ENABLED, false)
         set(value) = writeBool(KEY_AUTO_ANSWER_ENABLED, value)
 
     /** Mode Auto Jawab: [MODE_AUTO_CLICK] (klik via Accessibility) atau [MODE_KEY_ONLY] (kunci jawaban & salin saja). */
