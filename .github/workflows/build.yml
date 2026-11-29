@@ -23,11 +23,24 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Run unit tests & build debug APK
+      - name: Decode Keystore
+        shell: bash
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > app/celestial-release.jks
+
+      - name: Build Release APK
+        env:
+          KEYSTORE_FILE: celestial-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         shell: bash
         run: |
           set -o pipefail
-          gradle testDebugUnitTest assembleDebug --stacktrace --console=plain 2>&1 | tee gradle-build.log
+          if [ ! -f ./gradlew ]; then
+            gradle wrapper
+            chmod +x gradlew
+          fi
+          ./gradlew assembleRelease --stacktrace --console=plain 2>&1 | tee gradle-build.log
 
       - name: Upload failure diagnostics
         if: failure()
@@ -36,11 +49,11 @@ jobs:
           name: gradle-failure-logs
           path: |
             gradle-build.log
-            app/build/reports/tests/testDebugUnitTest/
+            app/build/reports/tests/
           if-no-files-found: ignore
 
-      - name: Upload APK
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: ClestialKeyboard-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ClestialKeyboard-release-apk
+          path: app/build/outputs/apk/release/

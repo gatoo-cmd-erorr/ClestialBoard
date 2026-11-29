@@ -7,6 +7,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -43,10 +44,13 @@ class AutoScannerService : AccessibilityService() {
         var onStatusMessageListener: ((String) -> Unit)? = null
         var onProgressUpdateListener: ((Int, Int) -> Unit)? = null
 
-        private const val MAX_SCROLL_STEPS = 4
+        private const val MAX_SCROLL_STEPS = 3
+        private const val MAX_NEXT_SWIPES = 3
         private const val SCROLL_SETTLE_DELAY_MS = 450L
         private const val RESTORE_SCROLL_DELAY_MS = 320L
-        private const val AUTO_DEBOUNCE_MS = 1800L
+        private const val AUTO_DEBOUNCE_MS = 1500L
+        private const val EVENT_THROTTLE_MS = 1500L
+        private const val NEXT_SETTLE_DELAY_MS = 1500L
         private const val PIN_BYPASS_COOLDOWN_MS = 2500L
     }
 
@@ -54,9 +58,12 @@ class AutoScannerService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var immersiveOverlayView: View? = null
 
-    private var lastQuestionStem: String = ""
+    private var lastQuestionText: String = ""
+    private var blindTapAttemptedForStem: String = ""
     private var lastAnswerTimeMs: Long = 0L
+    private var lastEventThrottleMs: Long = 0L
     private var lastPinBypassMs: Long = 0L
+    private var cachedLauncherPackage: String? = null
     private var isScanningOrAnswering = false
     private var pendingClickRunnable: Runnable? = null
 
@@ -83,6 +90,7 @@ class AutoScannerService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         prefs = Prefs(this)
+        isContinuousRunning = false
         val info = serviceInfo
         if (info != null) {
             info.flags = 0
@@ -94,14 +102,41 @@ class AutoScannerService : AccessibilityService() {
         onStatusChangedListener?.invoke(true)
     }
 
+    private fun resolveDefaultLauncherPackage(): String? {
+        if (cachedLauncherPackage != null) return cachedLauncherPackage
+        return try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val resolved = packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            resolved?.activityInfo?.packageName?.also { cachedLauncherPackage = it }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isIgnoredPackage(pkg: String?): Boolean {
+        if (pkg.isNullOrBlank()) return true
+        if (pkg == packageName || pkg == "com.android.systemui") return true
+        if (pkg == resolveDefaultLauncherPackage()) return true
+        val lower = pkg.lowercase(Locale.ROOT)
+        return lower.contains("launcher") ||
+            lower.contains("trebuchet") ||
+            lower == "com.miui.home" ||
+            lower == "com.transsion.hilauncher" ||
+            lower == "com.transsion.xoslauncher" ||
+            lower == "com.oppo.launcher" ||
+            lower == "com.bbk.launcher2" ||
+            lower == "com.huawei.android.launcher"
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         if (!::prefs.isInitialized) prefs = Prefs(this)
-        if (event.packageName?.toString() == packageName) return
+        val eventPkg = event.packageName?.toString()
+        if (isIgnoredPackage(eventPkg)) return
 
         val eventType = event.eventType
+        val now = System.currentTimeMillis()
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            val now = System.currentTimeMillis()
             if (now - lastPinBypassMs >= PIN_BYPASS_COOLDOWN_MS) {
                 if (detectAndBypassPinning()) {
                     lastPinBypassMs = now
@@ -110,12 +145,13 @@ class AutoScannerService : AccessibilityService() {
             }
         }
 
-        if (!prefs.autoAnswerEnabled) return
-        if (!isContinuousRunning) return
+        if (!prefs.autoAnswerEnabled || !isContinuousRunning) return
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) {
+            if (now - lastEventThrottleMs < EVENT_THROTTLE_MS) return
+            lastEventThrottleMs = now
             checkAndAutoAnswerDebounced()
         }
     }
@@ -369,13 +405,17 @@ class AutoScannerService : AccessibilityService() {
     fun startAuto100() {
         isContinuousRunning = true
         isKkmMode = false
-        triggerAutoAnswer { _, _ -> }
+        lastQuestionText = ""
+        blindTapAttemptedForStem = ""
+        scanAndSolve(fromAutoEvent = false)
     }
 
     fun startAutoKkm() {
         isContinuousRunning = true
         isKkmMode = true
-        triggerAutoAnswer { _, _ -> }
+        lastQuestionText = ""
+        blindTapAttemptedForStem = ""
+        scanAndSolve(fromAutoEvent = false)
     }
 
     fun stopGeneration() {
@@ -394,10 +434,14 @@ class AutoScannerService : AccessibilityService() {
             prefs.autoAnswerDelayMs.toLong().coerceAtLeast(AUTO_DEBOUNCE_MS)
         }
         if (now - lastAnswerTimeMs < minCooldown) return
-        triggerAutoAnswer(fromAutoEvent = true) { _, _ -> }
+        scanAndSolve(fromAutoEvent = true)
     }
 
     fun triggerAutoAnswer(fromAutoEvent: Boolean = false, onDone: (Boolean, String) -> Unit) {
+        scanAndSolve(fromAutoEvent = fromAutoEvent, onDone = onDone)
+    }
+
+    fun scanAndSolve(fromAutoEvent: Boolean = false, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
         if (!::prefs.isInitialized) prefs = Prefs(this)
         if (isScanningOrAnswering) {
             onDone(false, "Pemindaian sebelumnya masih berjalan.")
@@ -412,23 +456,58 @@ class AutoScannerService : AccessibilityService() {
         emitStatus("Memindai node layar secara mendalam...")
 
         val initialNodes = collectNodesDeep(root)
+        if (isContinuousRunning && checkIfExamFinished(initialNodes)) {
+            stopGeneration()
+            emitStatus("Ujian selesai / tombol kumpulkan terdeteksi. Loop dihentikan.")
+            onDone(false, "Ujian selesai.")
+            return
+        }
+
         val stitchedTexts = LinkedHashSet<String>()
         initialNodes.forEach { stitchedTexts.add(it.text) }
 
-        val initialText = stitchedTexts.joinToString("\n")
+        val initialText = stitchedTexts.joinToString("\n").trim()
         val initialParsed = extractQuestionAndOptions(initialNodes, initialText)
+        val question = initialParsed.first
 
-        if (!needsFallbackScroll(initialNodes, initialParsed.first)) {
+        // Validasi ketat: minimal 10 karakter dan harus ada indikasi soal
+        if (initialText.length < 10) {
+            isScanningOrAnswering = false
+            onDone(false, "Teks layar terlalu pendek (< 10 karakter).")
+            return
+        }
+        if (question == null && (fromAutoEvent || !hasQuestionIndicator(initialNodes, initialText))) {
+            isScanningOrAnswering = false
+            onDone(false, "Tidak ada indikasi soal di layar.")
+            return
+        }
+
+        val dedupeKey = question?.questionText?.trim()?.ifEmpty { initialText } ?: initialText
+        if (dedupeKey == lastQuestionText && lastQuestionText.isNotEmpty()) {
+            isScanningOrAnswering = false
+            if (isContinuousRunning) {
+                if (blindTapAttemptedForStem == lastQuestionText) {
+                    stopGeneration()
+                    emitStatus("Soal tidak berubah setelah percobaan Next. Mode kontinu dihentikan.")
+                } else {
+                    clickNextButton(0)
+                }
+            }
+            onDone(false, "Soal ini sudah diproses sebelumnya.")
+            return
+        }
+
+        if (!needsFallbackScroll(initialNodes, question)) {
             processExtractedContent(
                 fullStitchedText = initialText,
-                parsedQuestion = initialParsed.first,
+                parsedQuestion = question,
                 fromAutoEvent = fromAutoEvent,
                 onDone = onDone
             )
             return
         }
 
-        emitStatus("Teks terpotong/sedikit, melakukan fallback auto-scroll...")
+        emitStatus("Teks terpotong, melakukan fallback auto-scroll...")
         performFallbackScrollAndStitch(
             stitchedTexts = stitchedTexts,
             scrollHistory = ArrayList(),
@@ -446,6 +525,29 @@ class AutoScannerService : AccessibilityService() {
                 )
             }
         }
+    }
+
+    private fun hasQuestionIndicator(nodes: List<ScannedNode>, text: String): Boolean {
+        if (text.length < 10) return false
+        val hasQMarkOrNumber = text.contains("?") ||
+            Regex("""(?m)^\s*\d{1,3}[\.\)]\s+\S+""").containsMatchIn(text) ||
+            Regex("""\b(pilihlah|manakah|berikut ini|kecuali|jawablah|pernyataan)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        if (!hasQMarkOrNumber) return false
+        if (nodes.isEmpty()) return true
+        val optionLikeCount = nodes.count { it.node.isClickable || it.node.isCheckable }
+        return optionLikeCount >= 2 || text.length >= 25
+    }
+
+    private fun hasImageContent(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("Image", ignoreCase = true) || cls.contains("WebView", ignoreCase = true)) {
+            return true
+        }
+        for (i in 0 until node.childCount) {
+            if (hasImageContent(node.getChild(i))) return true
+        }
+        return false
     }
 
     private fun collectNodesDeep(root: AccessibilityNodeInfo): List<ScannedNode> {
@@ -482,12 +584,12 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun needsFallbackScroll(nodes: List<ScannedNode>, question: AbcdQuestion?): Boolean {
-        if (nodes.isEmpty() || question == null) return false
+        val totalChars = nodes.sumOf { it.text.length }
+        if (nodes.isEmpty() || question == null || totalChars < 10) return false
         val hasEllipsis = nodes.any {
             it.text.endsWith("...") || it.text.endsWith("…")
         }
         if (hasEllipsis) return true
-        val totalChars = nodes.sumOf { it.text.length }
         if (question.options.size in 1..3 && totalChars < 600) return true
         return false
     }
@@ -684,18 +786,24 @@ class AutoScannerService : AccessibilityService() {
         onDone: (Boolean, String) -> Unit
     ) {
         val cleanText = fullStitchedText.trim()
-        if (cleanText.length < 5) {
+        if (cleanText.length < 10) {
             isScanningOrAnswering = false
-            onDone(false, "Tidak ada teks soal yang terbaca di layar.")
+            onDone(false, "Tidak ada teks soal yang memadai (< 10 karakter).")
+            return
+        }
+        if (parsedQuestion == null && (fromAutoEvent || !hasQuestionIndicator(emptyList(), cleanText))) {
+            isScanningOrAnswering = false
+            onDone(false, "Tidak ada indikasi soal di layar.")
             return
         }
 
-        val stemKey = parsedQuestion?.questionText ?: cleanText
-        if (fromAutoEvent && stemKey == lastQuestionStem && System.currentTimeMillis() - lastAnswerTimeMs < AUTO_DEBOUNCE_MS) {
+        val stemKey = parsedQuestion?.questionText?.trim()?.ifEmpty { cleanText } ?: cleanText
+        if ((stemKey == lastQuestionText || cleanText == lastQuestionText) && lastQuestionText.isNotEmpty()) {
             isScanningOrAnswering = false
-            onDone(false, "Soal ini baru saja dipindai.")
+            onDone(false, "Soal ini sama persis, lewati permintaan ganda.")
             return
         }
+        lastQuestionText = stemKey
 
         val preApiDelayMs = if (prefs.antiDetectEnabled) {
             Random.nextLong(350L, 1250L)
@@ -710,16 +818,16 @@ class AutoScannerService : AccessibilityService() {
         }
 
         mainHandler.postDelayed({
-            solveWithAiOrFallback(cleanText, parsedQuestion) { solution ->
+            solveWithTextOrImageFallback(cleanText, parsedQuestion) { solution ->
                 isScanningOrAnswering = false
                 onAnswerResultListener?.invoke(solution)
 
                 if (!solution.ok) {
+                    lastQuestionText = ""
                     onDone(false, solution.error ?: "Gagal menentukan jawaban.")
-                    return@solveWithAiOrFallback
+                    return@solveWithTextOrImageFallback
                 }
 
-                lastQuestionStem = stemKey
                 lastAnswerTimeMs = System.currentTimeMillis()
                 answeredCount++
                 onProgressUpdateListener?.invoke(answeredCount, totalQuestionsEstimate)
@@ -730,7 +838,7 @@ class AutoScannerService : AccessibilityService() {
                     val label = solution.selectedOption?.toString() ?: solution.optionText.take(24)
                     emitStatus("Mode Kunci & Salin: [$label] tersalin ke papan klip.")
                     onDone(true, "Kunci [$label] disalin ke papan klip.")
-                    return@solveWithAiOrFallback
+                    return@solveWithTextOrImageFallback
                 }
 
                 val clickDelayMs = resolveClickDelayMs()
@@ -753,6 +861,11 @@ class AutoScannerService : AccessibilityService() {
                     )
                     if (targetNode == null) {
                         onDone(false, "Kunci [$targetLabel] disalin, node opsi tidak ditemukan di layar.")
+                        if (isContinuousRunning) {
+                            mainHandler.postDelayed({
+                                if (isContinuousRunning) clickNextButton(0)
+                            }, 700L)
+                        }
                         return@Runnable
                     }
                     clickNodeWithHumanization(targetNode.node) { clicked ->
@@ -763,12 +876,57 @@ class AutoScannerService : AccessibilityService() {
                         }
                         emitStatus(statusMsg)
                         onDone(clicked, statusMsg)
+                        if (isContinuousRunning) {
+                            mainHandler.postDelayed({
+                                if (isContinuousRunning) clickNextButton(0)
+                            }, 750L)
+                        }
                     }
                 }
                 pendingClickRunnable = runnable
                 mainHandler.postDelayed(runnable, clickDelayMs)
             }
         }, preApiDelayMs)
+    }
+
+    private fun solveWithTextOrImageFallback(
+        fullStitchedText: String,
+        parsedQuestion: AbcdQuestion?,
+        onDone: (AbcdSolutionResult) -> Unit
+    ) {
+        val currentRoot = rootInActiveWindow
+        val shortStem = (parsedQuestion?.questionText?.length ?: fullStitchedText.length) < 28
+        if (shortStem &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            AiRouterClient.hasConfiguredEndpoint(prefs) &&
+            hasImageContent(currentRoot)
+        ) {
+            val dm = resources.displayMetrics
+            captureRegionSilentBitmap(0, 0, dm.widthPixels, dm.heightPixels) { bmp ->
+                if (bmp != null) {
+                    val b64 = ScreenOcrProcessor.bitmapToBase64Jpeg(bmp)
+                    bmp.recycle()
+                    val visionPrompt = """
+Lihat gambar soal ujian/kuis ini dengan teliti.
+Jawab WAJIB dalam 3 baris berikut:
+KUNCI: [Huruf pilihan A/B/C/D/E atau jawaban singkat]
+JAWABAN_TEKS: [Teks persis pilihan/jawaban di layar]
+PENJELASAN: [Penjelasan singkat 1-2 kalimat]
+""".trimIndent()
+                    AiRouterClient.askVision(prefs, b64, visionPrompt) { res ->
+                        if (res.ok && res.text.isNotBlank()) {
+                            onDone(parseFreeformAiResponse(res.text))
+                        } else {
+                            solveWithAiOrFallback(fullStitchedText, parsedQuestion, onDone)
+                        }
+                    }
+                } else {
+                    solveWithAiOrFallback(fullStitchedText, parsedQuestion, onDone)
+                }
+            }
+            return
+        }
+        solveWithAiOrFallback(fullStitchedText, parsedQuestion, onDone)
     }
 
     private fun solveWithAiOrFallback(
@@ -813,6 +971,8 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
     private fun parseFreeformAiResponse(aiText: String): AbcdSolutionResult {
         val clean = aiText.trim()
         val keyMatch = Regex("""KUNCI\s*:\s*[\(\[]?([A-Ea-e])[\)\]\.]?""", RegexOption.IGNORE_CASE).find(clean)
+            ?: Regex("""(?:jawaban|pilihan|opsi)\s*(?:yang\s+benar\s*)?(?:adalah|:)?\s*[\(\[]?([A-Ea-e])[\)\]\.]?(?:\s|$)""", RegexOption.IGNORE_CASE).find(clean)
+            ?: Regex("""^\s*[\(\[]?([A-Ea-e])[\)\]\.](\s|$)""", RegexOption.MULTILINE).find(clean)
         val letter = keyMatch?.groupValues?.get(1)?.uppercase(Locale.ROOT)?.firstOrNull()
 
         val textMatch = Regex("""JAWABAN_TEKS\s*:\s*(.+)""", RegexOption.IGNORE_CASE).find(clean)
@@ -826,6 +986,161 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         return AbcdSolutionResult(
             ok = true,
             selectedOption = letter,
+            optionText = rawAnswerText,
+            explanation = expl,
+            source = "AI (9Router)"
+        )
+    }
+
+    fun checkIfExamFinished(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        return checkIfExamFinished(collectNodesDeep(root))
+    }
+
+    private fun checkIfExamFinished(nodes: List<ScannedNode>): Boolean {
+        val finishKeywords = listOf("selesai", "kumpulkan", "akhiri ujian", "kirim jawaban", "finish exam", "submit all")
+        return nodes.any { item ->
+            val lower = item.text.trim().lowercase(Locale.ROOT)
+            lower.length <= 40 && finishKeywords.any { kw ->
+                lower == kw || (item.node.isClickable && lower.contains(kw))
+            }
+        }
+    }
+
+    fun clickNextButton(swipeAttempt: Int = 0) {
+        if (!isContinuousRunning) return
+        val root = rootInActiveWindow ?: run {
+            stopGeneration()
+            emitStatus("Jendela ujian tidak aktif. Mode kontinu dihentikan.")
+            return
+        }
+        val nodes = collectNodesDeep(root)
+        if (checkIfExamFinished(nodes)) {
+            stopGeneration()
+            emitStatus("Ujian selesai / tombol Kumpulkan terdeteksi. Loop dihentikan.")
+            return
+        }
+
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.toFloat()
+        val screenH = dm.heightPixels.toFloat()
+
+        // a. Cari text / contentDescription tombol Next
+        val nextLabels = listOf("berikutnya", "selanjutnya", "next", ">", "lanjut")
+        val textMatch = nodes.firstOrNull { item ->
+            val lower = item.text.trim().lowercase(Locale.ROOT)
+            lower.length <= 28 && nextLabels.any { lbl ->
+                lower == lbl || lower.contains(lbl)
+            }
+        }
+
+        // b. Spasial (Ikon di kanan bawah): centerX > 60% dan centerY > 70%
+        val spatialMatch = if (textMatch == null) {
+            val optionPattern = Regex("""^[\(\[]?[A-Ea-e][\)\]\.\:\-](\s|$)""")
+            nodes.lastOrNull { item ->
+                val clickableOrIcon = item.node.isClickable ||
+                    item.node.className?.toString()?.contains("Button", ignoreCase = true) == true ||
+                    item.node.className?.toString()?.contains("Image", ignoreCase = true) == true
+                clickableOrIcon &&
+                    item.visible &&
+                    !optionPattern.containsMatchIn(item.text) &&
+                    item.bounds.centerX() > (screenW * 0.6f) &&
+                    item.bounds.centerY() > (screenH * 0.7f)
+            }
+        } else {
+            null
+        }
+
+        val nextNode = textMatch ?: spatialMatch
+        if (nextNode != null) {
+            emitStatus("Mengklik tombol Next (${nextNode.text.take(20)})...")
+            clickNodeWithHumanization(nextNode.node) { clicked ->
+                if (!clicked) {
+                    if (swipeAttempt < MAX_NEXT_SWIPES) {
+                        dispatchVerticalSwipe(0.75f, 0.25f) {
+                            mainHandler.postDelayed({ clickNextButton(swipeAttempt + 1) }, SCROLL_SETTLE_DELAY_MS)
+                        }
+                    } else {
+                        stopGeneration()
+                        emitStatus("Gagal klik tombol Next. Mode kontinu dihentikan.")
+                    }
+                    return@clickNodeWithHumanization
+                }
+                mainHandler.postDelayed({
+                    if (isContinuousRunning) {
+                        scanAndSolve(fromAutoEvent = false)
+                    }
+                }, NEXT_SETTLE_DELAY_MS)
+            }
+            return
+        }
+
+        if (swipeAttempt < MAX_NEXT_SWIPES) {
+            emitStatus("Mencari tombol Next (swipe ${swipeAttempt + 1}/$MAX_NEXT_SWIPES)...")
+            dispatchVerticalSwipe(startYRatio = 0.75f, endYRatio = 0.25f) { ok ->
+                if (!ok) {
+                    stopGeneration()
+                    emitStatus("Swipe pencarian Next gagal. Mode kontinu dihentikan.")
+                    return@dispatchVerticalSwipe
+                }
+                mainHandler.postDelayed({
+                    if (isContinuousRunning) {
+                        clickNextButton(swipeAttempt + 1)
+                    }
+                }, SCROLL_SETTLE_DELAY_MS)
+            }
+            return
+        }
+
+        // c. Blind Tap ke (X = 85%, Y = 90%) setelah maks 3x swipe
+        if (blindTapAttemptedForStem != lastQuestionText) {
+            blindTapAttemptedForStem = lastQuestionText
+            val tapX = (screenW * 0.85f).coerceIn(1f, screenW - 1f)
+            val tapY = (screenH * 0.90f).coerceIn(1f, screenH - 1f)
+            emitStatus("Mencoba blind tap tombol Next di kanan bawah...")
+            dispatchCoordinateTap(tapX, tapY) { ok ->
+                if (!ok) {
+                    stopGeneration()
+                    emitStatus("Tombol Next tidak ditemukan setelah $MAX_NEXT_SWIPES swipe. Mode kontinu dimatikan.")
+                    return@dispatchCoordinateTap
+                }
+                mainHandler.postDelayed({
+                    if (isContinuousRunning) {
+                        scanAndSolve(fromAutoEvent = false)
+                    }
+                }, NEXT_SETTLE_DELAY_MS)
+            }
+        } else {
+            stopGeneration()
+            emitStatus("Tombol Next gagal setelah $MAX_NEXT_SWIPES swipe. Mode kontinu dimatikan.")
+        }
+    }
+
+    private fun dispatchCoordinateTap(x: Float, y: Float, onComplete: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onComplete(false)
+            return
+        }
+        val dm = resources.displayMetrics
+        val tapX = (x + Random.nextInt(-10, 10)).coerceIn(1f, dm.widthPixels - 1f)
+        val tapY = (y + Random.nextInt(-10, 10)).coerceIn(1f, dm.heightPixels - 1f)
+        val path = Path().apply { moveTo(tapX, tapY) }
+        val duration = Random.nextLong(65L, 115L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                onComplete(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                onComplete(false)
+            }
+        }, null)
+        if (!dispatched) {
+            onComplete(false)
+        }
+    }
             optionText = rawAnswerText,
             explanation = expl,
             source = "AI (9Router)"

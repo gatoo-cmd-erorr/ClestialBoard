@@ -116,6 +116,8 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
     // Stealth Mode: double-tap untuk sembunyikan/munculkan UI
     private var isStealthMode = false
+    private var wasPopupBeforeStealth = false
+    private var lastStealthPopupTab = 0
     private val doubleTapDetector by lazy {
         GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -132,30 +134,94 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         createPopupView()
     }
 
+    private fun animateShowOverlay(view: View) {
+        view.animate().cancel()
+        view.alpha = 0f
+        view.scaleX = 0.88f
+        view.scaleY = 0.88f
+        view.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(220L)
+            .start()
+    }
+
+    private fun animateHideOverlay(view: View?, onEnd: () -> Unit) {
+        if (view == null || view.visibility != View.VISIBLE) {
+            onEnd()
+            return
+        }
+        view.animate().cancel()
+        view.animate()
+            .alpha(0f)
+            .scaleX(0.85f)
+            .scaleY(0.85f)
+            .setDuration(200L)
+            .withEndAction {
+                view.alpha = 1f
+                view.scaleX = 1f
+                view.scaleY = 1f
+                onEnd()
+            }
+            .start()
+    }
+
+    private fun resetBubbleAppearance() {
+        bubbleView?.let { v ->
+            v.animate().cancel()
+            val targetAlpha = (prefs.floatingOpacity / 100f).coerceIn(0.12f, 1.0f)
+            v.alpha = targetAlpha
+            v.scaleX = 1f
+            v.scaleY = 1f
+        }
+    }
+
     private fun toggleStealthMode() {
         if (isStealthMode) {
-            // Keluar dari stealth: munculkan kembali UI dengan animasi fade-in
             isStealthMode = false
             bubbleView?.let { v ->
-                v.alpha = 0f
-                v.scaleX = 0.5f
-                v.scaleY = 0.5f
+                v.animate().cancel()
                 val targetAlpha = (prefs.floatingOpacity / 100f).coerceIn(0.12f, 1.0f)
-                ObjectAnimator.ofFloat(v, "alpha", 0f, targetAlpha).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleX", 0.5f, 1f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleY", 0.5f, 1f).setDuration(250).start()
+                ObjectAnimator.ofFloat(v, "alpha", v.alpha, targetAlpha).setDuration(220).start()
+                ObjectAnimator.ofFloat(v, "scaleX", v.scaleX, 1f).setDuration(220).start()
+                ObjectAnimator.ofFloat(v, "scaleY", v.scaleY, 1f).setDuration(220).start()
             }
-            showDock()
+            if (wasPopupBeforeStealth) {
+                showPopup(lastStealthPopupTab)
+            } else {
+                showDock()
+            }
         } else {
-            // Masuk stealth: sembunyikan semua UI, perkecil bubble jadi 16% transparan
             isStealthMode = true
-            hideDock()
-            hidePopup()
+            wasPopupBeforeStealth = isPopupShowing
             hideSelectionBox()
-            bubbleView?.let { v ->
-                ObjectAnimator.ofFloat(v, "alpha", v.alpha, 0.16f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleX", 1f, 0.5f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleY", 1f, 0.5f).setDuration(250).start()
+            animateHideOverlay(dockView) { hideDock() }
+            if (wasPopupBeforeStealth) {
+                animateHideOverlay(popupView) {
+                    popupView?.let { v ->
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        imm.hideSoftInputFromWindow(v.windowToken, 0)
+                    }
+                    setPopupFocusable(false)
+                    popupView?.visibility = View.GONE
+                    isPopupShowing = false
+                    showBubble()
+                    bubbleView?.let { v ->
+                        v.animate().cancel()
+                        ObjectAnimator.ofFloat(v, "alpha", v.alpha, 0.16f).setDuration(250).start()
+                        ObjectAnimator.ofFloat(v, "scaleX", v.scaleX, 0.55f).setDuration(250).start()
+                        ObjectAnimator.ofFloat(v, "scaleY", v.scaleY, 0.55f).setDuration(250).start()
+                    }
+                }
+            } else {
+                showBubble()
+                bubbleView?.let { v ->
+                    v.animate().cancel()
+                    ObjectAnimator.ofFloat(v, "alpha", v.alpha, 0.16f).setDuration(250).start()
+                    ObjectAnimator.ofFloat(v, "scaleX", v.scaleX, 0.55f).setDuration(250).start()
+                    ObjectAnimator.ofFloat(v, "scaleY", v.scaleY, 0.55f).setDuration(250).start()
+                }
             }
         }
     }
@@ -409,7 +475,13 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         var initialY = 0
         var touchStartY = 0f
 
+        dockRoot.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
+            false
+        }
+
         dragHandle.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialY = params.y
@@ -481,6 +553,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         safeAddView(v, p)
         v.visibility = View.VISIBLE
+        isStealthMode = false
+        resetBubbleAppearance()
+        animateShowOverlay(v)
         applyNavigationBarMode(v, prefs.hideNavigationEnabled)
         AutoScannerService.instance?.detectAndBypassPinning()
         isDockShowing = true
@@ -648,6 +723,10 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     showPopup(tabIndex = 0)
                     etAiQuestionRef?.setText("[Analisis Gambar Seleksi]")
                     popupView?.findViewById<TextView>(R.id.tvAiResponse)?.text = res.text
+                    val service = AutoScannerService.instance
+                    if (prefs.autoAnswerEnabled && service != null && prefs.autoAnswerMode == Prefs.MODE_AUTO_CLICK) {
+                        service.scanAndSolve(fromAutoEvent = false)
+                    }
                 } else {
                     ScreenOcrProcessor.runLocalOcrFallback(context, bitmap, visionError = res.error)
                 }
@@ -756,6 +835,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         popup.setOnTouchListener { v, event ->
+            doubleTapDetector.onTouchEvent(event)
             if (event.action == MotionEvent.ACTION_OUTSIDE) {
                 imm.hideSoftInputFromWindow(v.windowToken, 0)
                 setPopupFocusable(false)
@@ -793,14 +873,13 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         }
 
         val header = popup.findViewById<View>(R.id.floatingHeader)
-        val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
-        var lastHeaderTap = 0L
 
         header.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -816,17 +895,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    val diffX = abs(event.rawX - initialTouchX)
-                    val diffY = abs(event.rawY - initialTouchY)
-                    if (diffX < touchSlop && diffY < touchSlop) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastHeaderTap < 380) {
-                            hidePopup()
-                            lastHeaderTap = 0L
-                        } else {
-                            lastHeaderTap = now
-                        }
-                    }
                     true
                 }
                 else -> false
@@ -866,6 +934,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val panelAutoAnswer = popup.findViewById<View>(R.id.panelAutoAnswer)
 
         fun selectTab(idx: Int) {
+            lastStealthPopupTab = idx
             tabAi.isSelected = (idx == 0)
             tabGoogle.isSelected = (idx == 1)
             tabMath.isSelected = (idx == 2)
@@ -1517,6 +1586,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val btnD3 = popup.findViewById<Button>(R.id.btnDelay3)
         val btnDRandom = popup.findViewById<Button>(R.id.btnDelayRandom)
         val btnTriggerScreenAnswer = popup.findViewById<Button>(R.id.btnTriggerScreenAnswer)
+        val btnToggleAutoLoop = popup.findViewById<Button>(R.id.btnToggleAutoLoop)
         val tvAutoStatus = popup.findViewById<TextView>(R.id.tvAutoAnswerStatus)
         val btnCopyAutoAnswer = popup.findViewById<Button>(R.id.btnCopyAutoAnswer)
 
@@ -1548,6 +1618,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         switchAutoAnswer.isChecked = prefs.autoAnswerEnabled
         switchAutoAnswer.setOnCheckedChangeListener { _, isChecked ->
             prefs.autoAnswerEnabled = isChecked
+            if (!isChecked) {
+                AutoScannerService.instance?.stopGeneration()
+            }
             Toast.makeText(context, if (isChecked) "Otomatis Pindai Layar Aktif" else "Otomatis Pindai Layar Nonaktif", Toast.LENGTH_SHORT).show()
         }
 
@@ -1620,12 +1693,24 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             tvAutoStatus.text = text
         }
 
+        fun updateAutoLoopUI() {
+            val running = AutoScannerService.instance?.isContinuousRunning == true
+            btnToggleAutoLoop.setBackgroundResource(if (running) R.drawable.bg_floating_pill_on else R.drawable.bg_floating_pill)
+            btnToggleAutoLoop.setTextColor(if (running) Color.WHITE else Color.parseColor("#CBD5E1"))
+            btnToggleAutoLoop.text = if (running) "⏹ Stop Loop" else "🔁 Loop: Off"
+        }
+        updateAutoLoopUI()
+
         AutoScannerService.onAnswerResultListener = { sol ->
-            mainHandler.post { displaySolution(sol) }
+            mainHandler.post {
+                displaySolution(sol)
+                updateAutoLoopUI()
+            }
         }
         AutoScannerService.onStatusMessageListener = { statusMsg ->
             mainHandler.post {
-                if (!tvAutoStatus.text.startsWith("🎯 Kunci:") || statusMsg.startsWith("Berhasil klik") || statusMsg.startsWith("Gagal klik") || statusMsg.startsWith("Mode Kunci")) {
+                updateAutoLoopUI()
+                if (!tvAutoStatus.text.startsWith("🎯 Kunci:") || statusMsg.startsWith("Berhasil klik") || statusMsg.startsWith("Gagal klik") || statusMsg.startsWith("Mode Kunci") || statusMsg.contains("dihentikan") || statusMsg.contains("dimatikan")) {
                     tvAutoStatus.text = statusMsg
                 }
             }
@@ -1635,8 +1720,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             val service = AutoScannerService.instance
             if (service != null) {
                 tvAutoStatus.text = "Memindai layar & menyusun teks soal..."
-                service.triggerAutoAnswer(fromAutoEvent = false) { success, msg ->
+                service.scanAndSolve(fromAutoEvent = false) { success, msg ->
                     mainHandler.post {
+                        updateAutoLoopUI()
                         if (!success && !tvAutoStatus.text.startsWith("🎯 Kunci:")) {
                             tvAutoStatus.text = msg
                         }
@@ -1646,6 +1732,25 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 tvAutoStatus.text = "Layanan Aksesibilitas belum aktif. Ketuk Aktifkan Izin terlebih dahulu."
                 Toast.makeText(context, "Izin Aksesibilitas belum aktif", Toast.LENGTH_SHORT).show()
             }
+        }
+
+        btnToggleAutoLoop.setOnClickListener {
+            val service = AutoScannerService.instance
+            if (service == null) {
+                tvAutoStatus.text = "Layanan Aksesibilitas belum aktif. Ketuk Aktifkan Izin terlebih dahulu."
+                Toast.makeText(context, "Izin Aksesibilitas belum aktif", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (service.isContinuousRunning) {
+                service.stopGeneration()
+                tvAutoStatus.text = "Mode Auto-Loop dihentikan."
+            } else {
+                prefs.autoAnswerEnabled = true
+                switchAutoAnswer.isChecked = true
+                tvAutoStatus.text = "Mode Auto-Loop dimulai: pindai soal & klik Next..."
+                service.startAuto100()
+            }
+            updateAutoLoopUI()
         }
 
         btnCopyAutoAnswer.setOnClickListener {
@@ -1718,6 +1823,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         safeAddView(v, p)
         v.visibility = View.VISIBLE
+        isStealthMode = false
+        resetBubbleAppearance()
+        animateShowOverlay(v)
         applyNavigationBarMode(v, prefs.hideNavigationEnabled)
         AutoScannerService.instance?.detectAndBypassPinning()
         isPopupShowing = true

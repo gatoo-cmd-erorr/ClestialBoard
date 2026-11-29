@@ -56,6 +56,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val secManager = EnterpriseSecurityManager(this)
+        if (!secManager.isBinaryIntegrityValid() || !secManager.isDeviceCompliant()) {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("PERANGKAT TIDAK KOMPATIBEL")
+                .setMessage("PERANGKAT TIDAK KOMPATIBEL: Sistem mendeteksi modifikasi pada aplikasi atau lingkungan perangkat.")
+                .setCancelable(false)
+                .setPositiveButton("Keluar") { _, _ ->
+                    finishAffinity()
+                    System.exit(0)
+                }
+                .show()
+            return
+        }
+
         prefs = Prefs(this)
         setContentView(R.layout.activity_main)
         applySystemBars()
