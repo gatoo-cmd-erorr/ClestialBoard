@@ -5655,7 +5655,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         aiInput = ""
         aiCursor = 0
         aiScrollX = 0f
-        aiResult = if (prefs.chatGptApiKey.isEmpty()) {
+        aiResult = if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
             "Mode Offline Matematika siap (SPLDV, PLSV, Kuadrat, 5C2, 5!) atau ketuk [+ Key] untuk API Key OpenAI/Groq."
         } else {
             ""
@@ -5827,7 +5827,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         drawToolBarButton(canvas, a.back, R.drawable.ic_kb_back, true, panelTouchActive && aiTarget == AI_T_BACK)
         drawToolBarButton(canvas, a.clear, R.drawable.ic_kb_close, aiInput.isNotEmpty(), panelTouchActive && aiTarget == AI_T_CLEAR)
 
-        val hasKey = prefs.chatGptApiKey.isNotEmpty()
+        val hasKey = AiRouterClient.hasConfiguredEndpoint(prefs)
         val titleText = if (hasKey) "ChatGPT" else "ChatGPT (!)"
         val titleColor = if (hasKey) palette.text else 0xFFFFA000.toInt()
         drawFittedLabel(canvas, a.title, titleText, titleColor)
