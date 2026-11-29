@@ -1,5 +1,6 @@
 package com.clestial.keyboard
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.EditText
@@ -28,12 +29,30 @@ class SettingsActivity : AppCompatActivity() {
 
         findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
 
-        val version = (try {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        } catch (e: Exception) {
-            null
-        }) ?: "1.0.0"
-        findViewById<TextView>(R.id.aboutVersion).text = getString(R.string.version_fmt, version)
+        val tvVersion = findViewById<TextView>(R.id.aboutVersion)
+        tvVersion.text = getString(R.string.version_fmt, version)
+
+        // Trigger Rahasia: 7x tap dalam 3 detik untuk membuka Hidden Admin Panel
+        var versionTapCount = 0
+        var versionFirstTapTime = 0L
+        tvVersion.setOnClickListener {
+            val now = System.currentTimeMillis()
+            if (now - versionFirstTapTime > 3000) {
+                versionTapCount = 1
+                versionFirstTapTime = now
+            } else {
+                versionTapCount++
+            }
+
+            if (versionTapCount in 4..6) {
+                Toast.makeText(this, "${7 - versionTapCount} langkah lagi menuju mode Admin", Toast.LENGTH_SHORT).show()
+            } else if (versionTapCount >= 7) {
+                versionTapCount = 0
+                versionFirstTapTime = 0L
+                Toast.makeText(this, "Akses Admin Terbuka!", Toast.LENGTH_SHORT).show()
+                startActivity(Intent(this, AdminPanelActivity::class.java))
+            }
+        }
 
         etBaseUrl = findViewById(R.id.etSettingsBaseUrl)
         etApiKey = findViewById(R.id.etSettingsApiKey)
