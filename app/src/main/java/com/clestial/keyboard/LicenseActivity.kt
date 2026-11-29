@@ -59,7 +59,7 @@ class LicenseActivity : AppCompatActivity() {
         tvDeviceId = findViewById(R.id.tvDeviceId)
 
         // Ambil Device ID (ANDROID_ID)
-        val deviceId = getDeviceId()
+        val deviceId = retrieveAndroidId()
         tvDeviceId.text = deviceId
 
         btnActivate.setOnClickListener {
@@ -73,7 +73,7 @@ class LicenseActivity : AppCompatActivity() {
         }
     }
 
-    private fun getDeviceId(): String {
+    private fun retrieveAndroidId(): String {
         return Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "UNKNOWN_DEVICE"
     }
 
