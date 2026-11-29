@@ -88,7 +88,7 @@ class LicenseActivity : AppCompatActivity() {
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val requestBody = jsonPayload.toRequestBody(mediaType)
         val request = Request.Builder()
-            .url("https://<worker-lo>.workers.dev/login")
+            .url("https://celestial-api.lammaganteng.workers.dev/login")
             .post(requestBody)
             .build()
 
