@@ -28,7 +28,7 @@ object ScreenOcrProcessor {
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
-    fun bitmapToBase64Jpeg(bitmap: Bitmap, quality: Int = 85, maxSide: Int = 1280): String {
+    fun bitmapToBase64Jpeg(bitmap: Bitmap, quality: Int = 60, maxSide: Int = 800): String {
         val w = bitmap.width.coerceAtLeast(1)
         val h = bitmap.height.coerceAtLeast(1)
         val largest = max(w, h)
@@ -64,6 +64,11 @@ object ScreenOcrProcessor {
             AiRouterClient.askVision(prefs, base64Jpeg) { res ->
                 if (res.ok && res.text.isNotBlank()) {
                     FloatingMenuManager.showAiResult(appCtx, "[Analisis Gambar Seleksi]", res.text)
+                    // Jika auto-answer aktif, coba parse jawaban ABCD dari respons 9Router
+                    val service = AutoScannerService.instance
+                    if (prefs.autoAnswerEnabled && service != null && prefs.autoAnswerMode == Prefs.MODE_AUTO_CLICK) {
+                        service.triggerAutoAnswer { _, _ -> }
+                    }
                 } else {
                     runLocalOcrFallback(appCtx, bitmap, visionError = res.error)
                 }

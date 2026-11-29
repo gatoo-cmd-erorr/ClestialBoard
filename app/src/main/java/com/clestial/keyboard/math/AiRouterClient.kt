@@ -19,8 +19,8 @@ import java.util.concurrent.Executors
  */
 object AiRouterClient {
 
-    private const val CONNECT_TIMEOUT_MS = 8_000
-    private const val READ_TIMEOUT_MS = 25_000
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_RETRIES = 1
     private const val RATE_WINDOW_MS = 60_000L
     private const val MAX_PER_MINUTE = 10
@@ -798,6 +798,7 @@ Cek: ${solveResult.check}
             }
             put("messages", messages)
             put("temperature", temperature)
+            put("max_tokens", 300)
         }.toString()
     }
 
@@ -835,6 +836,7 @@ Cek: ${solveResult.check}
             }
             put("messages", messages)
             put("temperature", temperature)
+            put("max_tokens", 300)
         }.toString()
     }
 

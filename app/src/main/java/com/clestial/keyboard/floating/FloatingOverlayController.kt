@@ -16,6 +16,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.ContextThemeWrapper
+import android.animation.ObjectAnimator
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -112,11 +114,50 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     private var activeMathEditText: EditText? = null
     private var calcExprEditText: EditText? = null
 
+    // Stealth Mode: double-tap untuk sembunyikan/munculkan UI
+    private var isStealthMode = false
+    private val doubleTapDetector by lazy {
+        GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                toggleStealthMode()
+                return true
+            }
+        })
+    }
+
     fun initAllViews() {
         createBubbleView()
         createDockView()
         createSelectionBoxView()
         createPopupView()
+    }
+
+    private fun toggleStealthMode() {
+        if (isStealthMode) {
+            // Keluar dari stealth: munculkan kembali UI dengan animasi fade-in
+            isStealthMode = false
+            bubbleView?.let { v ->
+                v.alpha = 0f
+                v.scaleX = 0.5f
+                v.scaleY = 0.5f
+                val targetAlpha = (prefs.floatingOpacity / 100f).coerceIn(0.12f, 1.0f)
+                ObjectAnimator.ofFloat(v, "alpha", 0f, targetAlpha).setDuration(250).start()
+                ObjectAnimator.ofFloat(v, "scaleX", 0.5f, 1f).setDuration(250).start()
+                ObjectAnimator.ofFloat(v, "scaleY", 0.5f, 1f).setDuration(250).start()
+            }
+            showDock()
+        } else {
+            // Masuk stealth: sembunyikan semua UI, perkecil bubble jadi 16% transparan
+            isStealthMode = true
+            hideDock()
+            hidePopup()
+            hideSelectionBox()
+            bubbleView?.let { v ->
+                ObjectAnimator.ofFloat(v, "alpha", v.alpha, 0.16f).setDuration(250).start()
+                ObjectAnimator.ofFloat(v, "scaleX", 1f, 0.5f).setDuration(250).start()
+                ObjectAnimator.ofFloat(v, "scaleY", 1f, 0.5f).setDuration(250).start()
+            }
+        }
     }
 
     fun handleAction(action: String?, query: String? = null, solution: String? = null) {
@@ -298,6 +339,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         var initialTouchY = 0f
 
         bubble.setOnTouchListener { _, event ->
+            doubleTapDetector.onTouchEvent(event)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -316,7 +358,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     val diffX = abs(event.rawX - initialTouchX)
                     val diffY = abs(event.rawY - initialTouchY)
                     if (diffX < touchSlop && diffY < touchSlop) {
-                        if (isDockShowing) {
+                        if (isStealthMode) {
+                            // Jangan buka dock di stealth mode, biarkan double-tap handle
+                        } else if (isDockShowing) {
                             hideDock()
                         } else {
                             showDock()
