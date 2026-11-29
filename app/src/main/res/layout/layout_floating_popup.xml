@@ -106,6 +106,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_kb_ai"
+                        android:tint="#D1A3FF"
                         app:tint="#D1A3FF" />
                 </FrameLayout>
 
@@ -138,6 +139,7 @@
                     android:layout_height="18dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_chevron_right"
+                    android:tint="#9E9E9E"
                     app:tint="#9E9E9E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -175,6 +177,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_power"
+                        android:tint="#D1A3FF"
                         app:tint="#D1A3FF" />
                 </FrameLayout>
 
@@ -207,6 +210,7 @@
                     android:layout_height="18dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_chevron_right"
+                    android:tint="#9E9E9E"
                     app:tint="#9E9E9E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -244,6 +248,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_kb_search"
+                        android:tint="#D1A3FF"
                         app:tint="#D1A3FF" />
                 </FrameLayout>
 
@@ -276,6 +281,7 @@
                     android:layout_height="18dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_chevron_right"
+                    android:tint="#9E9E9E"
                     app:tint="#9E9E9E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -313,6 +319,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_kb_clipboard"
+                        android:tint="#D1A3FF"
                         app:tint="#D1A3FF" />
                 </FrameLayout>
 
@@ -348,6 +355,7 @@
                     android:layout_height="18dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_chevron_right"
+                    android:tint="#9E9E9E"
                     app:tint="#9E9E9E" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -708,6 +716,7 @@
                         android:layout_gravity="center"
                         android:importantForAccessibility="no"
                         android:src="@drawable/ic_power"
+                        android:tint="#FFFFFF"
                         app:tint="#FFFFFF" />
                 </FrameLayout>
 

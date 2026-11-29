@@ -28,6 +28,7 @@
             android:padding="10dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_arrow_back"
+            android:tint="#FFFFFF"
             app:tint="#FFFFFF" />
 
         <LinearLayout
@@ -58,6 +59,8 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:gravity="center"
         android:orientation="vertical"
         android:paddingHorizontal="24dp">
@@ -65,7 +68,9 @@
         <FrameLayout
             android:layout_width="216dp"
             android:layout_height="216dp"
-            android:background="@drawable/bg_activation_halo">
+            android:background="@drawable/bg_activation_halo"
+            android:clipChildren="false"
+            android:clipToPadding="false">
 
             <!-- Wadah Animasi 150dp dengan CircleView GradientDrawable & Icon Power 64dp Putih -->
             <FrameLayout
@@ -74,12 +79,15 @@
                 android:layout_height="150dp"
                 android:layout_gravity="center"
                 android:clickable="true"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:focusable="true">
 
                 <View
                     android:id="@+id/activationCircleView"
-                    android:layout_width="150dp"
-                    android:layout_height="150dp"
+                    android:layout_width="136dp"
+                    android:layout_height="136dp"
+                    android:layout_gravity="center"
                     android:background="@drawable/bg_activation_circle" />
 
                 <ImageView
@@ -89,6 +97,7 @@
                     android:layout_gravity="center"
                     android:contentDescription="Power AI Icon"
                     android:src="@drawable/ic_power"
+                    android:tint="#FFFFFF"
                     app:tint="#FFFFFF" />
             </FrameLayout>
         </FrameLayout>
