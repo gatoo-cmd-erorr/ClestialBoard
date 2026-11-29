@@ -15,8 +15,12 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.view.ContextThemeWrapper
+import android.animation.Animator
+import android.animation.ArgbEvaluator
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.graphics.drawable.GradientDrawable
+import android.view.ContextThemeWrapper
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -26,6 +30,7 @@ import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.animation.LinearInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
@@ -95,16 +100,26 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     private var selectionBoxParams: WindowManager.LayoutParams? = null
     private var isBoxShowing = false
 
-    // 4. Pop-up Window (Tanya AI, Google Web, Kalkulator & SMP 9, Auto ABCD)
+    // 4. Pop-up Window (Flipper Zero Card Menu + Sub-tools)
     private var popupView: View? = null
     private var popupParams: WindowManager.LayoutParams? = null
     private var isPopupShowing = false
+
+    // 5. Activation Overlay (VPN-style Fullscreen Scanning/AI Screen)
+    private var activationOverlayView: View? = null
+    private var activationOverlayParams: WindowManager.LayoutParams? = null
+    private var isActivationShowing = false
+    private val activeAnimators = mutableListOf<Animator>()
+    private var isAutoSolveSessionActive = false
+    private var pendingAutoSolveFallbackRunnable: Runnable? = null
 
     // State Pop-up Views
     private var etAiQuestionRef: EditText? = null
     private var etGoogleSearchRef: EditText? = null
     private var webViewRef: WebView? = null
     private var selectTabRef: ((Int) -> Unit)? = null
+    private var showFlipperMenuRef: (() -> Unit)? = null
+    private var latestSolvedKeyText: String = ""
 
     // State Math & Kalkulator di Pop-up
     private var isCalcModeSelected = true
@@ -130,6 +145,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         createDockView()
         createSelectionBoxView()
         createPopupView()
+        createActivationOverlayView()
     }
 
     private fun toggleStealthMode() {
@@ -149,6 +165,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         } else {
             // Masuk stealth: sembunyikan semua UI, perkecil bubble jadi 16% transparan
             isStealthMode = true
+            cancelAutoSolveOverlay(returnToMenu = false)
             hideDock()
             hidePopup()
             hideSelectionBox()
@@ -165,11 +182,11 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             FloatingMenuManager.ACTION_SHOW_MENU -> {
                 hideDock()
                 hideSelectionBox()
-                showPopup(0)
+                showMainMenu()
             }
             FloatingMenuManager.ACTION_HIDE_MENU -> hidePopup()
             FloatingMenuManager.ACTION_TOGGLE_MENU -> {
-                if (isPopupShowing) hidePopup() else showPopup(0)
+                if (isPopupShowing) hidePopup() else showMainMenu()
             }
             FloatingMenuManager.ACTION_SHOW_DOCK -> {
                 hidePopup()
@@ -231,7 +248,8 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             bubbleView to bubbleParams,
             dockView to dockParams,
             selectionBoxView to selectionBoxParams,
-            popupView to popupParams
+            popupView to popupParams,
+            activationOverlayView to activationOverlayParams
         ).forEach { (view, params) ->
             if (params != null) {
                 params.title = title
@@ -269,7 +287,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     }
 
     private fun applyNavigationBarModeAll(hideNav: Boolean) {
-        listOf(bubbleView, dockView, selectionBoxView, popupView).forEach { v ->
+        listOf(bubbleView, dockView, selectionBoxView, popupView, activationOverlayView).forEach { v ->
             applyNavigationBarMode(v, hideNav)
         }
         AutoScannerService.instance?.setImmersiveMode(hideNav)
@@ -432,7 +450,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         dockRoot.findViewById<View>(R.id.btnDockAi).setOnClickListener {
             hideDock()
-            showPopup(0)
+            showMainMenu()
         }
 
         dockRoot.findViewById<View>(R.id.btnDockWeb).setOnClickListener {
@@ -447,13 +465,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         dockRoot.findViewById<View>(R.id.btnDockAutoAnswer).setOnClickListener {
             hideDock()
-            val service = AutoScannerService.instance
-            if (service != null && prefs.autoAnswerMode == Prefs.MODE_AUTO_CLICK) {
-                Toast.makeText(context, "⚡ Memindai & menjawab otomatis...", Toast.LENGTH_SHORT).show()
-                service.triggerAutoAnswer { _, _ -> }
-            } else {
-                showPopup(3)
-            }
+            startAutoSolveWithOverlay()
         }
         dockRoot.findViewById<View>(R.id.btnDockAutoAnswer).setOnLongClickListener {
             hideDock()
@@ -633,6 +645,10 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         showPopup(tabIndex = 0)
         etAiQuestionRef?.setText("[Analisis Gambar Seleksi]")
         val tvAiResponse = popupView?.findViewById<TextView>(R.id.tvAiResponse)
+        val llBadge = popupView?.findViewById<View>(R.id.llAiProcessingBadge)
+        val circle = popupView?.findViewById<View>(R.id.aiProgressCircle)
+        val icon = popupView?.findViewById<View>(R.id.aiProgressIcon)
+        val tvBadgeLabel = popupView?.findViewById<TextView>(R.id.tvAiProcessingLabel)
 
         if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
             tvAiResponse?.text = "Endpoint 9Router belum dikonfigurasi, memproses dengan OCR lokal..."
@@ -641,13 +657,23 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         }
 
         tvAiResponse?.text = "Mengirim gambar ke AI 9Router Vision..."
+        if (llBadge != null && circle != null && icon != null) {
+            llBadge.visibility = View.VISIBLE
+            tvBadgeLabel?.text = "Scanning & Analisis Gambar..."
+            startDynamicAnimation(circle, icon)
+        }
         val base64Jpeg = ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap)
         AiRouterClient.askVision(prefs, base64Jpeg) { res ->
             mainHandler.post {
+                stopDynamicAnimation(circle, icon)
+                llBadge?.visibility = View.GONE
                 if (res.ok && res.text.isNotBlank()) {
                     showPopup(tabIndex = 0)
                     etAiQuestionRef?.setText("[Analisis Gambar Seleksi]")
                     popupView?.findViewById<TextView>(R.id.tvAiResponse)?.text = res.text
+                    latestSolvedKeyText = res.text
+                    popupView?.findViewById<TextView>(R.id.tvSubtitleSalinKunci)?.text =
+                        res.text.lineSequence().firstOrNull()?.take(42) ?: "Kunci siap disalin"
                 } else {
                     ScreenOcrProcessor.runLocalOcrFallback(context, bitmap, visionError = res.error)
                 }
@@ -856,6 +882,13 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             hidePopup()
         }
 
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+        val panelFlipperMenu = popup.findViewById<View>(R.id.panelFlipperMenu)
+        val panelSubTools = popup.findViewById<View>(R.id.panelSubTools)
+        val btnBackToMenu = popup.findViewById<View>(R.id.btnBackToMenu)
+        val tvSubtitleSalinKunci = popup.findViewById<TextView>(R.id.tvSubtitleSalinKunci)
+
         val tabAi = popup.findViewById<TextView>(R.id.tabAi)
         val tabGoogle = popup.findViewById<TextView>(R.id.tabGoogle)
         val tabMath = popup.findViewById<TextView>(R.id.tabMath)
@@ -865,7 +898,18 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val panelMath = popup.findViewById<View>(R.id.panelMath)
         val panelAutoAnswer = popup.findViewById<View>(R.id.panelAutoAnswer)
 
+        fun showFlipperMenu() {
+            val immLocal = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            immLocal.hideSoftInputFromWindow(popup.windowToken, 0)
+            setPopupFocusable(false)
+            panelFlipperMenu.visibility = View.VISIBLE
+            panelSubTools.visibility = View.GONE
+        }
+        showFlipperMenuRef = ::showFlipperMenu
+
         fun selectTab(idx: Int) {
+            panelFlipperMenu.visibility = View.GONE
+            panelSubTools.visibility = View.VISIBLE
             tabAi.isSelected = (idx == 0)
             tabGoogle.isSelected = (idx == 1)
             tabMath.isSelected = (idx == 2)
@@ -877,11 +921,42 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         }
         selectTabRef = ::selectTab
 
+        btnBackToMenu.setOnClickListener { showFlipperMenu() }
         tabAi.setOnClickListener { selectTab(0) }
         tabGoogle.setOnClickListener { selectTab(1) }
         tabMath.setOnClickListener { selectTab(2) }
         tabAutoAnswer.setOnClickListener { selectTab(3) }
-        selectTab(0)
+
+        // Flipper Zero Main Menu Cards
+        popup.findViewById<View>(R.id.cardMenuTanyaAi).setOnClickListener {
+            selectTab(0)
+        }
+        popup.findViewById<View>(R.id.cardMenuAutoSolve).setOnClickListener {
+            startAutoSolveWithOverlay()
+        }
+        popup.findViewById<View>(R.id.cardMenuCircleSearch).setOnClickListener {
+            hidePopupInternal(restoreBubble = false)
+            showSelectionBox()
+        }
+        popup.findViewById<View>(R.id.cardMenuSalinKunci).setOnClickListener {
+            val tvResp = popup.findViewById<TextView>(R.id.tvAiResponse)?.text?.toString()?.trim().orEmpty()
+            val candidate = when {
+                latestSolvedKeyText.isNotEmpty() -> latestSolvedKeyText
+                tvResp.isNotEmpty() && !tvResp.startsWith("Hasil jawaban AI") && !tvResp.startsWith("Sedang memproses") -> tvResp
+                else -> ""
+            }
+            if (candidate.isNotEmpty()) {
+                cm.setPrimaryClip(ClipData.newPlainText("Kunci Jawaban", candidate))
+                Toast.makeText(context, "🔑 Kunci berhasil disalin ke clipboard!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Belum ada kunci jawaban untuk disalin", Toast.LENGTH_SHORT).show()
+            }
+        }
+        popup.findViewById<View>(R.id.btnQuickGoogle).setOnClickListener { selectTab(1) }
+        popup.findViewById<View>(R.id.btnQuickMath).setOnClickListener { selectTab(2) }
+        popup.findViewById<View>(R.id.btnQuickAutoSettings).setOnClickListener { selectTab(3) }
+
+        showFlipperMenu()
 
         // --- Tab 1: AI
         val etAi = popup.findViewById<EditText>(R.id.etAiQuestion)
@@ -959,7 +1034,10 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             }
         }
 
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val llAiProcessingBadge = popup.findViewById<View>(R.id.llAiProcessingBadge)
+        val aiProgressCircle = popup.findViewById<View>(R.id.aiProgressCircle)
+        val aiProgressIcon = popup.findViewById<View>(R.id.aiProgressIcon)
+        val tvAiProcessingLabel = popup.findViewById<TextView>(R.id.tvAiProcessingLabel)
 
         btnAiPaste.setOnClickListener {
             val clip = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim()
@@ -987,12 +1065,17 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 val abcd = AbcdSolver.parseFromText(q)
                 if (abcd != null) {
                     val sol = AbcdSolver.solveLocally(abcd)
-                    tvAiResponse.text = "🎯 Kunci: [${sol.selectedOption}] ${sol.optionText}\nSumber: ${sol.source}\nPenjelasan: ${sol.explanation}"
+                    val formatted = "🎯 Kunci: [${sol.selectedOption}] ${sol.optionText}\nSumber: ${sol.source}\nPenjelasan: ${sol.explanation}"
+                    tvAiResponse.text = formatted
+                    latestSolvedKeyText = formatted
+                    tvSubtitleSalinKunci.text = "🎯 [${sol.selectedOption}] ${sol.optionText}".take(42)
                     return@setOnClickListener
                 }
                 val offlineMath = OfflineMathAssistant.trySolveMathQuestion(q)
                 if (offlineMath != null) {
                     tvAiResponse.text = offlineMath
+                    latestSolvedKeyText = offlineMath
+                    tvSubtitleSalinKunci.text = offlineMath.lineSequence().firstOrNull()?.take(42) ?: "Solusi siap disalin"
                     return@setOnClickListener
                 }
                 tvAiResponse.text = "Belum ada Base URL / API Key AI yang diisi.\n\n" +
@@ -1003,12 +1086,19 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
             tvAiResponse.text = "Sedang memproses dengan AI..."
             btnAiSubmit.isEnabled = false
+            llAiProcessingBadge.visibility = View.VISIBLE
+            tvAiProcessingLabel.text = "Memproses dengan AI..."
+            startDynamicAnimation(aiProgressCircle, aiProgressIcon)
 
             AiRouterClient.askQuestion(prefs, q) { res ->
                 mainHandler.post {
                     btnAiSubmit.isEnabled = true
+                    stopDynamicAnimation(aiProgressCircle, aiProgressIcon)
+                    llAiProcessingBadge.visibility = View.GONE
                     if (res.ok) {
                         tvAiResponse.text = res.text
+                        latestSolvedKeyText = res.text
+                        tvSubtitleSalinKunci.text = res.text.lineSequence().firstOrNull()?.take(42) ?: "Kunci siap disalin"
                     } else {
                         val offlineFallback = OfflineMathAssistant.trySolveMathQuestion(q)
                         if (offlineFallback != null) {
@@ -1618,6 +1708,19 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             }
             lastAnswerResultText = text
             tvAutoStatus.text = text
+            if (res.ok) {
+                latestSolvedKeyText = text
+                val preview = "${res.selectedOption?.let { "[$it] " }.orEmpty()}${res.optionText}".take(42)
+                popupView?.findViewById<TextView>(R.id.tvSubtitleSalinKunci)?.text = preview
+            }
+            if (isAutoSolveSessionActive) {
+                activationOverlayView?.findViewById<TextView>(R.id.tvActivationStatus)?.text =
+                    if (res.ok) "Ditemukan: [${res.selectedOption ?: "✓"}]" else (res.error ?: "Gagal")
+                if (res.ok && prefs.autoAnswerMode == Prefs.MODE_AUTO_CLICK) {
+                    // Tutup scrim agar gesture auto-klik tidak terhalang overlay
+                    hideActivationOverlayOnly()
+                }
+            }
         }
 
         AutoScannerService.onAnswerResultListener = { sol ->
@@ -1628,24 +1731,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 if (!tvAutoStatus.text.startsWith("🎯 Kunci:") || statusMsg.startsWith("Berhasil klik") || statusMsg.startsWith("Gagal klik") || statusMsg.startsWith("Mode Kunci")) {
                     tvAutoStatus.text = statusMsg
                 }
+                if (isAutoSolveSessionActive) {
+                    activationOverlayView?.findViewById<TextView>(R.id.tvActivationStatus)?.text = statusMsg
+                }
             }
         }
 
         btnTriggerScreenAnswer.setOnClickListener {
-            val service = AutoScannerService.instance
-            if (service != null) {
-                tvAutoStatus.text = "Memindai layar & menyusun teks soal..."
-                service.triggerAutoAnswer(fromAutoEvent = false) { success, msg ->
-                    mainHandler.post {
-                        if (!success && !tvAutoStatus.text.startsWith("🎯 Kunci:")) {
-                            tvAutoStatus.text = msg
-                        }
-                    }
-                }
-            } else {
-                tvAutoStatus.text = "Layanan Aksesibilitas belum aktif. Ketuk Aktifkan Izin terlebih dahulu."
-                Toast.makeText(context, "Izin Aksesibilitas belum aktif", Toast.LENGTH_SHORT).show()
-            }
+            startAutoSolveWithOverlay()
         }
 
         btnCopyAutoAnswer.setOnClickListener {
@@ -1702,6 +1795,210 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         safeUpdateView(popup, p)
     }
 
+    // ------------------------------------------------------------- 5. Activation Overlay & Animasi Dinamis
+    private fun createActivationOverlayView() {
+        val themedContext = ContextThemeWrapper(context, R.style.Theme_ClestialKeyboard)
+        val actView = LayoutInflater.from(themedContext).inflate(R.layout.layout_activation_overlay, null)
+
+        val params = host.createLayoutParams(
+            width = WindowManager.LayoutParams.MATCH_PARENT,
+            height = WindowManager.LayoutParams.MATCH_PARENT,
+            gravity = Gravity.CENTER,
+            x = 0,
+            y = 0
+        ).apply {
+            ensureOverlayWindowParams(this)
+        }
+
+        val cancelClick = View.OnClickListener {
+            cancelAutoSolveOverlay(returnToMenu = true)
+        }
+        actView.findViewById<View>(R.id.btnActivationBack)?.setOnClickListener(cancelClick)
+        actView.findViewById<View>(R.id.btnActivationCancel)?.setOnClickListener(cancelClick)
+        actView.findViewById<View>(R.id.activationAnimContainer)?.setOnClickListener(cancelClick)
+
+        activationOverlayView = actView
+        activationOverlayParams = params
+    }
+
+    /**
+     * Animasi dinamis rotasi 360 derajat dan perubahan warna GradientDrawable (Ungu -> Hijau Neon -> Ungu).
+     */
+    fun startDynamicAnimation(circleView: View, iconView: View) {
+        stopDynamicAnimation(circleView, iconView)
+
+        val rotationAnimator = ObjectAnimator.ofFloat(circleView, "rotation", 0f, 360f).apply {
+            duration = 2000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            interpolator = LinearInterpolator()
+        }
+
+        val gradientDrawable = (circleView.background?.mutate() as? GradientDrawable)?.also {
+            circleView.background = it
+        }
+        val colorStart = Color.parseColor("#3A2C45")
+        val colorMid = Color.parseColor("#00FF88")
+        val colorAnimator = ValueAnimator.ofObject(
+            ArgbEvaluator(),
+            colorStart,
+            colorMid,
+            colorStart
+        ).apply {
+            duration = 3000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            addUpdateListener { animator ->
+                val animatedColor = animator.animatedValue as Int
+                gradientDrawable?.setColor(animatedColor)
+            }
+        }
+
+        val pulseX = ObjectAnimator.ofFloat(iconView, "scaleX", 1.0f, 1.12f).apply {
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+        }
+        val pulseY = ObjectAnimator.ofFloat(iconView, "scaleY", 1.0f, 1.12f).apply {
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+        }
+
+        activeAnimators.add(rotationAnimator)
+        activeAnimators.add(colorAnimator)
+        activeAnimators.add(pulseX)
+        activeAnimators.add(pulseY)
+
+        rotationAnimator.start()
+        colorAnimator.start()
+        pulseX.start()
+        pulseY.start()
+    }
+
+    private fun stopDynamicAnimation(circleView: View? = null, iconView: View? = null) {
+        activeAnimators.forEach { it.cancel() }
+        activeAnimators.clear()
+
+        val targetCircle = circleView ?: activationOverlayView?.findViewById<View>(R.id.activationCircleView)
+        val targetIcon = iconView ?: activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
+
+        targetCircle?.rotation = 0f
+        (targetCircle?.background as? GradientDrawable)?.setColor(Color.parseColor("#3A2C45"))
+        targetIcon?.let {
+            it.scaleX = 1f
+            it.scaleY = 1f
+        }
+    }
+
+    private fun hideActivationOverlayOnly() {
+        val circle = activationOverlayView?.findViewById<View>(R.id.activationCircleView)
+        val icon = activationOverlayView?.findViewById<View>(R.id.activationPowerIcon)
+        stopDynamicAnimation(circle, icon)
+        activationOverlayView?.let { v ->
+            v.visibility = View.GONE
+            if (v.isAttachedToWindow) {
+                try {
+                    host.removeOverlayView(v)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        isActivationShowing = false
+    }
+
+    private fun cancelAutoSolveOverlay(returnToMenu: Boolean) {
+        pendingAutoSolveFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAutoSolveFallbackRunnable = null
+        if (isAutoSolveSessionActive) {
+            isAutoSolveSessionActive = false
+            AutoScannerService.instance?.stopGeneration()
+        }
+        hideActivationOverlayOnly()
+        if (returnToMenu) {
+            showMainMenu()
+        }
+    }
+
+    private fun startAutoSolveWithOverlay() {
+        if (activationOverlayView == null) createActivationOverlayView()
+        val actView = activationOverlayView ?: return
+        val actParams = activationOverlayParams ?: return
+
+        val circleView = actView.findViewById<View>(R.id.activationCircleView)
+        val iconView = actView.findViewById<View>(R.id.activationPowerIcon)
+        val tvStatus = actView.findViewById<TextView>(R.id.tvActivationStatus)
+
+        // Sembunyikan popup list, tampilkan activation overlay
+        hidePopupInternal(restoreBubble = false)
+        hideBubble()
+        hideDock()
+        hideSelectionBox()
+
+        tvStatus?.text = "System Ready\nScanning layar..."
+        safeAddView(actView, actParams)
+        actView.visibility = View.VISIBLE
+        applyNavigationBarMode(actView, prefs.hideNavigationEnabled)
+        isActivationShowing = true
+        isAutoSolveSessionActive = true
+
+        if (circleView != null && iconView != null) {
+            startDynamicAnimation(circleView, iconView)
+        }
+
+        val service = AutoScannerService.instance
+        if (service != null) {
+            tvStatus?.text = "Scanning..."
+            service.triggerAutoAnswer(fromAutoEvent = false) { success, msg ->
+                mainHandler.post {
+                    if (!isAutoSolveSessionActive) return@post
+                    isAutoSolveSessionActive = false
+                    tvStatus?.text = msg
+                    hideActivationOverlayOnly()
+                    if (msg.isNotEmpty()) {
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    showMainMenu()
+                }
+            }
+        } else {
+            // Layanan aksesibilitas belum aktif: tampilkan animasi scanning lalu kembali ke menu utama
+            tvStatus?.text = "Scanning...\n(Izin Aksesibilitas diperlukan untuk Auto-Klik)"
+            pendingAutoSolveFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            val fallbackRunnable = Runnable {
+                pendingAutoSolveFallbackRunnable = null
+                if (!isAutoSolveSessionActive) return@Runnable
+                isAutoSolveSessionActive = false
+                hideActivationOverlayOnly()
+                Toast.makeText(
+                    context,
+                    "Aktifkan Aksesibilitas Clestial di Setelan Auto untuk Auto-Klik",
+                    Toast.LENGTH_LONG
+                ).show()
+                showMainMenu()
+            }
+            pendingAutoSolveFallbackRunnable = fallbackRunnable
+            mainHandler.postDelayed(fallbackRunnable, 2400L)
+        }
+    }
+
+    fun showMainMenu() {
+        if (popupView == null) createPopupView()
+        val v = popupView ?: return
+        val p = popupParams ?: return
+
+        showFlipperMenuRef?.invoke()
+
+        safeAddView(v, p)
+        v.visibility = View.VISIBLE
+        applyNavigationBarMode(v, prefs.hideNavigationEnabled)
+        AutoScannerService.instance?.detectAndBypassPinning()
+        isPopupShowing = true
+        hideBubble()
+        hideDock()
+        hideSelectionBox()
+    }
+
     fun showPopup(tabIndex: Int = 0, initialQuery: String? = null) {
         if (popupView == null) createPopupView()
         val v = popupView ?: return
@@ -1726,7 +2023,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         hideSelectionBox()
     }
 
-    fun hidePopup() {
+    private fun hidePopupInternal(restoreBubble: Boolean) {
         popupView?.let { v ->
             val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(v.windowToken, 0)
@@ -1734,17 +2031,27 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         setPopupFocusable(false)
         popupView?.visibility = View.GONE
         isPopupShowing = false
-        showBubble()
+        if (restoreBubble) {
+            showBubble()
+        }
+    }
+
+    fun hidePopup() {
+        hidePopupInternal(restoreBubble = true)
     }
 
     fun hideAll() {
-        hidePopup()
+        cancelAutoSolveOverlay(returnToMenu = false)
+        hidePopupInternal(restoreBubble = false)
         hideDock()
         hideSelectionBox()
         hideBubble()
     }
 
     fun destroy() {
+        pendingAutoSolveFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingAutoSolveFallbackRunnable = null
+        stopDynamicAnimation()
         AutoScannerService.instance?.setImmersiveMode(false)
         AutoScannerService.onStatusChangedListener = null
         AutoScannerService.onAnswerResultListener = null
@@ -1753,5 +2060,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         dockView?.let { if (it.isAttachedToWindow) host.removeOverlayView(it) }
         selectionBoxView?.let { if (it.isAttachedToWindow) host.removeOverlayView(it) }
         popupView?.let { if (it.isAttachedToWindow) host.removeOverlayView(it) }
+        activationOverlayView?.let { if (it.isAttachedToWindow) host.removeOverlayView(it) }
     }
 }
