@@ -372,6 +372,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
     private var kbAiPanelRoot: View? = null
     private var tvKbAiStatus: TextView? = null
     private var tvKbAiResult: TextView? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val kbScanExecutor = Executors.newSingleThreadExecutor()
     private val kbScanHttpClient by lazy {
         OkHttpClient.Builder()
