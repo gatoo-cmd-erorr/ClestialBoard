@@ -21,6 +21,10 @@ class FloatingMenuService : Service(), OverlayWindowHost {
     companion object {
         private const val CHANNEL_ID = "clestial_floating_overlay_channel"
         private const val NOTIF_ID = 4902
+
+        @Volatile
+        var instance: FloatingMenuService? = null
+            private set
     }
 
     private lateinit var windowManager: WindowManager
@@ -33,6 +37,7 @@ class FloatingMenuService : Service(), OverlayWindowHost {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         ensureForeground()
         if (OverlayAccessibilityService.isRunning) {
             stopSelf()
@@ -147,7 +152,20 @@ class FloatingMenuService : Service(), OverlayWindowHost {
         }
     }
 
+    fun setKeyboardOpen(isOpen: Boolean) {
+        if (isOpen) {
+            controller?.hideBubble()
+        } else {
+            if (Prefs(this).floatingEnabled) {
+                controller?.showBubble()
+            }
+        }
+    }
+
     override fun onDestroy() {
+        if (instance === this) {
+            instance = null
+        }
         controller?.destroy()
         controller = null
         super.onDestroy()

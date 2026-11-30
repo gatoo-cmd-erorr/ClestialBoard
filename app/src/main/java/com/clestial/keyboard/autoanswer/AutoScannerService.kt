@@ -10,9 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,7 +22,9 @@ import android.os.Looper
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -41,6 +45,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.random.Random
 
 class AutoScannerService : AccessibilityService() {
@@ -75,6 +80,11 @@ class AutoScannerService : AccessibilityService() {
     private lateinit var prefs: Prefs
     private val mainHandler = Handler(Looper.getMainLooper())
     private var immersiveOverlayView: View? = null
+
+    // Stealth Trigger Bubble untuk Halaman PG Ujian (Tanpa Input/Keyboard)
+    private var triggerBubbleView: View? = null
+    private var triggerBubbleParams: WindowManager.LayoutParams? = null
+    private var isKeyboardOpen: Boolean = false
 
     private var lastQuestionStem: String = ""
     private var lastAnswerTimeMs: Long = 0L
@@ -140,6 +150,7 @@ class AutoScannerService : AccessibilityService() {
             )
         } catch (_: Exception) {
         }
+        showTriggerBubble()
         onStatusChangedListener?.invoke(true)
     }
 
@@ -343,6 +354,7 @@ class AutoScannerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         stopGeneration()
+        hideTriggerBubble()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
         loopHttpClient.dispatcher.cancelAll()
@@ -455,9 +467,11 @@ class AutoScannerService : AccessibilityService() {
         pendingClickRunnable = null
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingLoopRunnable = null
+        updateTriggerBubbleUi(false)
     }
 
     private fun broadcastAutoSolveState(status: String, answerText: String?, isRunning: Boolean) {
+        updateTriggerBubbleUi(isRunning)
         mainHandler.post {
             val intent = Intent(ACTION_AUTO_SOLVE_UPDATE).apply {
                 setPackage(packageName)
@@ -1677,5 +1691,146 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
                 onResult(null)
             }
         }, 120)
+    }
+
+    // =========================================================================
+    // Stealth Trigger Bubble untuk Halaman PG Ujian (Tanpa Input/Keyboard)
+    // =========================================================================
+    fun showTriggerBubble() {
+        mainHandler.post {
+            if (com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive && triggerBubbleView == null) {
+                // Sudah ada overlay lain yang meng-handle
+                return@post
+            }
+            if (triggerBubbleView != null) {
+                updateTriggerBubbleUi(isContinuousRunning)
+                return@post
+            }
+            val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return@post
+            val density = resources.displayMetrics.density
+            val sizePx = (20 * density).toInt().coerceAtLeast(1)
+
+            val bubble = View(this).apply {
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.WHITE)
+                }
+                background = bg
+                alpha = 0.15f
+                isClickable = true
+                isFocusable = false
+            }
+
+            val params = WindowManager.LayoutParams(
+                sizePx,
+                sizePx,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                x = 0
+                y = 0
+            }
+
+            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+            var initialY = 0
+            var initialTouchY = 0f
+            var isDragging = false
+
+            bubble.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialY = params.y
+                        initialTouchY = event.rawY
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (abs(dy) > touchSlop) {
+                            isDragging = true
+                            params.y = initialY + dy
+                            try {
+                                wm.updateViewLayout(bubble, params)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!isDragging) {
+                            handleTriggerBubbleClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            try {
+                wm.addView(bubble, params)
+                triggerBubbleView = bubble
+                triggerBubbleParams = params
+                com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive = true
+                updateTriggerBubbleUi(isContinuousRunning)
+            } catch (e: Exception) {
+                Log.e("AutoScannerService", "Gagal menambahkan Trigger Bubble", e)
+            }
+        }
+    }
+
+    fun hideTriggerBubble() {
+        mainHandler.post {
+            triggerBubbleView?.let { view ->
+                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+                try {
+                    wm?.removeView(view)
+                } catch (_: Exception) {
+                }
+            }
+            triggerBubbleView = null
+            triggerBubbleParams = null
+            com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive = false
+        }
+    }
+
+    private fun handleTriggerBubbleClick() {
+        if (!isContinuousRunning) {
+            startAutoSolveLoop()
+        } else {
+            stopAutoSolveLoop()
+        }
+    }
+
+    fun updateTriggerBubbleUi(isRunning: Boolean) {
+        mainHandler.post {
+            val view = triggerBubbleView ?: return@post
+            if (isKeyboardOpen) {
+                view.visibility = View.GONE
+                return@post
+            }
+            val bg = view.background as? GradientDrawable
+            if (isRunning) {
+                // Indikasi Auto-Solve berjalan: hijau redup (alpha 0.25f)
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.parseColor("#00E676"))
+                view.alpha = 0.25f
+            } else {
+                // Kondisi idle / siap klik: transparan 15% (alpha 0.15f)
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.WHITE)
+                view.alpha = 0.15f
+            }
+        }
+    }
+
+    fun setKeyboardOpen(isOpen: Boolean) {
+        mainHandler.post {
+            isKeyboardOpen = isOpen
+            updateTriggerBubbleUi(isContinuousRunning)
+        }
     }
 }
