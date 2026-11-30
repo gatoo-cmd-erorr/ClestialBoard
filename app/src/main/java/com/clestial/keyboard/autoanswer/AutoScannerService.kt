@@ -9,16 +9,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
@@ -30,6 +34,7 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.Toast
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.floating.ScreenOcrProcessor
 import com.clestial.keyboard.math.AiRouterClient
@@ -85,6 +90,53 @@ class AutoScannerService : AccessibilityService() {
     private var triggerBubbleView: View? = null
     private var triggerBubbleParams: WindowManager.LayoutParams? = null
     private var isKeyboardOpen: Boolean = false
+
+    var isPaused: Boolean = false
+        private set
+    private var lastQuestionText: String = ""
+
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    private var lastObservedMusicVolume = -1
+    private var isVolumeObserverRegistered = false
+
+    private val volumeObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            super.onChange(selfChange, uri)
+            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val isVolumeUri = uri?.toString()?.contains("volume", ignoreCase = true) == true
+            if (!isVolumeUri && currentVolume == lastObservedMusicVolume) return
+            lastObservedMusicVolume = currentVolume
+
+            if (currentVolume > 0) {
+                // Panic Button: Tombol Volume ditekan
+                // a. Set isPaused = true
+                isPaused = true
+                // b. Hentikan loop (stopAutoSolveLoop())
+                stopAutoSolveLoop()
+                // c. Hapus semua antrean klik yang tertunda menggunakan handler.removeCallbacksAndMessages(null)
+                mainHandler.removeCallbacksAndMessages(null)
+                pendingClickRunnable = null
+                pendingLoopRunnable = null
+                // d. Sembunyikan Trigger Bubble sepenuhnya (View.GONE)
+                triggerBubbleView?.visibility = View.GONE
+                com.clestial.keyboard.floating.OverlayAccessibilityService.instance?.hideTriggerBubble()
+                // e. Tampilkan Toast "Sistem Sembunyi"
+                Toast.makeText(this@AutoScannerService, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
+            } else {
+                // Volume == 0: Pulihkan kondisi siap
+                // a. Set isPaused = false
+                isPaused = false
+                // b. Tampilkan Trigger Bubble (View.VISIBLE)
+                if (!isKeyboardOpen) {
+                    triggerBubbleView?.visibility = View.VISIBLE
+                    updateTriggerBubbleUi(isContinuousRunning)
+                }
+                // c. JANGAN otomatis jalankan Auto-Solve. Biarkan user yang menekan bubble jika ingin melanjutkan.
+            }
+        }
+    }
 
     private var lastQuestionStem: String = ""
     private var lastAnswerTimeMs: Long = 0L
@@ -151,6 +203,7 @@ class AutoScannerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         showTriggerBubble()
+        registerVolumeObserver()
         onStatusChangedListener?.invoke(true)
     }
 
@@ -354,6 +407,7 @@ class AutoScannerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         stopGeneration()
+        unregisterVolumeObserver()
         hideTriggerBubble()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
@@ -447,6 +501,7 @@ class AutoScannerService : AccessibilityService() {
 
     fun startAutoSolveLoop() {
         if (!::prefs.isInitialized) prefs = Prefs(this)
+        isPaused = false
         isContinuousRunning = true
         isScanningOrAnswering = false
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -486,7 +541,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun runAutoSolveLoopStep() {
-        if (!isContinuousRunning) return
+        if (!isContinuousRunning || isPaused) return
         val root = rootInActiveWindow
         if (root == null) {
             scheduleNextLoopStep(1500L)
@@ -496,6 +551,14 @@ class AutoScannerService : AccessibilityService() {
         val nodes = collectNodesDeep(root)
         val screenText = nodes.joinToString("\n") { it.text }.trim()
         Log.d("AutoScannerService", "LoopStep nodes=${nodes.size}, textLen=${screenText.length}")
+
+        // Pengaman Resume State: Jika teks soal yang dibaca sama dengan lastQuestionText, langsung cari Next (>) dan klik
+        val currentStem = extractQuestionStem(screenText)
+        if (currentStem.isNotBlank() && (currentStem == lastQuestionText || currentStem == lastQuestionStem)) {
+            Log.d("AutoScannerService", "Resume: Soal ini barusan dijawab ($currentStem). Langsung cari tombol Next.")
+            mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
+            return
+        }
 
         if (findButtonByKeywords(nodes, listOf("selesai", "finish")) != null &&
             findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut")) == null &&
@@ -508,7 +571,7 @@ class AutoScannerService : AccessibilityService() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             captureFullScreenBitmap { bmp ->
-                if (!isContinuousRunning) {
+                if (!isContinuousRunning || isPaused) {
                     if (bmp != null && !bmp.isRecycled) bmp.recycle()
                     return@captureFullScreenBitmap
                 }
@@ -524,6 +587,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun solveLoopWithGeminiScan(bitmap: Bitmap, screenTextFallback: String) {
+        val currentStem = extractQuestionStem(screenTextFallback)
         loopExecutor.execute {
             val b64 = try {
                 ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = 1280)
@@ -564,7 +628,7 @@ class AutoScannerService : AccessibilityService() {
                     val body = response.use { it.body?.string().orEmpty() }
                     val ok = response.isSuccessful
                     mainHandler.post {
-                        if (!isContinuousRunning) return@post
+                        if (!isContinuousRunning || isPaused) return@post
                         if (!ok || body.isBlank()) {
                             solveLoopWithTextFallback(screenTextFallback)
                             return@post
@@ -578,6 +642,10 @@ class AutoScannerService : AccessibilityService() {
                         if (extracted.isBlank()) {
                             solveLoopWithTextFallback(screenTextFallback)
                         } else {
+                            if (currentStem.isNotBlank()) {
+                                lastQuestionText = currentStem
+                                lastQuestionStem = currentStem
+                            }
                             handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
                         }
                     }
@@ -587,14 +655,19 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun solveLoopWithTextFallback(screenText: String) {
-        if (!isContinuousRunning) return
+        if (!isContinuousRunning || isPaused) return
         if (screenText.length < 5) {
             scheduleNextLoopStep(1500L)
             return
         }
+        val currentStem = extractQuestionStem(screenText)
         if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
             val local = AbcdSolver.parseFromText(screenText)?.let { AbcdSolver.solveLocally(it) }
             if (local != null && local.ok) {
+                if (currentStem.isNotBlank()) {
+                    lastQuestionText = currentStem
+                    lastQuestionStem = currentStem
+                }
                 val formatted = "[KUNCI] ${local.selectedOption ?: local.optionText} | ${local.explanation}"
                 handleLoopAiReply(formatted)
             } else {
@@ -605,8 +678,12 @@ class AutoScannerService : AccessibilityService() {
         }
         val prompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${screenText.take(1800)}"
         AiRouterClient.askQuestion(prefs, prompt) { res ->
-            if (!isContinuousRunning) return@askQuestion
+            if (!isContinuousRunning || isPaused) return@askQuestion
             if (res.ok && res.text.isNotBlank()) {
+                if (currentStem.isNotBlank()) {
+                    lastQuestionText = currentStem
+                    lastQuestionStem = currentStem
+                }
                 handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(res.text))
             } else {
                 broadcastAutoSolveState("Menunggu soal...", null, isContinuousRunning)
@@ -1306,6 +1383,14 @@ class AutoScannerService : AccessibilityService() {
         }
 
         val stemKey = parsedQuestion?.questionText ?: cleanText
+        // Pengaman Resume State: Jika teks soal sama dengan lastQuestionText/lastQuestionStem, langsung cari Next (>) dan klik
+        if (stemKey.isNotBlank() && (stemKey == lastQuestionStem || stemKey == lastQuestionText)) {
+            Log.d("AutoScannerService", "Resume: Soal sama dengan yang barusan dijawab. Langsung cari tombol Next.")
+            isScanningOrAnswering = false
+            mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
+            onDone(true, "Soal sudah dijawab, lanjut.")
+            return
+        }
         if (fromAutoEvent && stemKey == lastQuestionStem && System.currentTimeMillis() - lastAnswerTimeMs < AUTO_DEBOUNCE_MS) {
             isScanningOrAnswering = false
             onDone(false, "Soal ini baru saja dipindai.")
@@ -1335,6 +1420,7 @@ class AutoScannerService : AccessibilityService() {
                 }
 
                 lastQuestionStem = stemKey
+                lastQuestionText = stemKey
                 lastAnswerTimeMs = System.currentTimeMillis()
                 answeredCount++
                 onProgressUpdateListener?.invoke(answeredCount, totalQuestionsEstimate)
@@ -1799,6 +1885,7 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
 
     private fun handleTriggerBubbleClick() {
         if (!isContinuousRunning) {
+            isPaused = false
             startAutoSolveLoop()
         } else {
             stopAutoSolveLoop()
@@ -1808,7 +1895,7 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
     fun updateTriggerBubbleUi(isRunning: Boolean) {
         mainHandler.post {
             val view = triggerBubbleView ?: return@post
-            if (isKeyboardOpen) {
+            if (isPaused || isKeyboardOpen) {
                 view.visibility = View.GONE
                 return@post
             }
@@ -1832,5 +1919,45 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
             isKeyboardOpen = isOpen
             updateTriggerBubbleUi(isContinuousRunning)
         }
+    }
+
+    private fun registerVolumeObserver() {
+        if (isVolumeObserverRegistered) return
+        try {
+            lastObservedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+            isVolumeObserverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterVolumeObserver() {
+        if (!isVolumeObserverRegistered) return
+        try {
+            contentResolver.unregisterContentObserver(volumeObserver)
+        } catch (_: Exception) {
+        } finally {
+            isVolumeObserverRegistered = false
+        }
+    }
+
+    private fun extractQuestionStem(screenText: String): String {
+        val parsed = AbcdSolver.parseFromText(screenText)?.questionText?.trim()
+        if (!parsed.isNullOrBlank()) return parsed
+        val lines = screenText.lines().map { it.trim() }.filter { it.length > 3 }
+        val candidate = lines.filter { line ->
+            !line.startsWith("A.", ignoreCase = true) &&
+            !line.startsWith("B.", ignoreCase = true) &&
+            !line.startsWith("C.", ignoreCase = true) &&
+            !line.startsWith("D.", ignoreCase = true) &&
+            !line.equals("Berikutnya", ignoreCase = true) &&
+            !line.equals("Next", ignoreCase = true) &&
+            !line.equals("Kumpulkan", ignoreCase = true)
+        }.take(3).joinToString(" ")
+        return candidate.ifBlank { screenText.take(120) }
     }
 }
