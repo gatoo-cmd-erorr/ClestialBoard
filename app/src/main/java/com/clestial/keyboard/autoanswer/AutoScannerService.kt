@@ -621,12 +621,12 @@ class AutoScannerService : AccessibilityService() {
                 if (editableNode != null) {
                     fillEditableNodeSafely(editableNode, parsed.essayText)
                 }
-                mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
             }
 
             AiRouterClient.ExamQuestionType.BENAR_SALAH -> {
                 executeTrueFalseRowClicks(root, nodes, parsed.trueFalseItems, 0) {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                 }
             }
 
@@ -634,10 +634,10 @@ class AutoScannerService : AccessibilityService() {
                 val letters = parsed.letters
                 if (letters.isNotEmpty()) {
                     clickCheckBoxesSequentially(nodes, root, letters, 0) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     }
                 } else {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                 }
             }
 
@@ -645,17 +645,17 @@ class AutoScannerService : AccessibilityService() {
                 val editableNode = findEditableNode(root)
                 if (editableNode != null && !hasChoiceWidgets(root)) {
                     fillEditableNodeSafely(editableNode, parsed.essayText)
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     return
                 }
                 val singleLetter = parsed.letters.firstOrNull()
                 val targetNode = findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
                 if (targetNode != null) {
-                    clickNodeWithHumanization(targetNode) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    clickChoiceNodeDirectOrGesture(targetNode) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     }
                 } else {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                 }
             }
         }
@@ -677,7 +677,7 @@ class AutoScannerService : AccessibilityService() {
             val cRect = Rect()
             target.getBoundsInScreen(cRect)
             Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} bounds=$cRect")
-            clickNodeWithHumanization(target) { ok ->
+            clickChoiceNodeDirectOrGesture(target) { ok ->
                 Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} result=$ok")
                 mainHandler.postDelayed({
                     clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
@@ -778,7 +778,7 @@ class AutoScannerService : AccessibilityService() {
             val bRect = Rect()
             targetButton.getBoundsInScreen(bRect)
             Log.d("AutoScannerService", "BENAR_SALAH click row=$index isBenar=$isBenar bounds=$bRect")
-            clickNodeWithHumanization(targetButton) { ok ->
+            clickChoiceNodeDirectOrGesture(targetButton) { ok ->
                 Log.d("AutoScannerService", "BENAR_SALAH click result=$ok")
                 mainHandler.postDelayed({
                     executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
@@ -837,26 +837,27 @@ class AutoScannerService : AccessibilityService() {
         }
         val nodes = collectNodesDeep(root)
 
-        val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
         val nextBtn = findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut", ">"))
             ?: findSpatialBottomRightButton(root)
 
+        if (nextBtn != null) {
+            clickChoiceNodeDirectOrGesture(nextBtn) {
+                scheduleNextLoopStep(1500L)
+            }
+            return
+        }
+
+        val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
         if (submitBtn != null) {
-            clickNodeWithHumanization(submitBtn) {
+            clickChoiceNodeDirectOrGesture(submitBtn) {
                 isContinuousRunning = false
                 broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
             }
             return
         }
 
-        if (nextBtn != null) {
-            clickNodeWithHumanization(nextBtn) {
-                scheduleNextLoopStep(1500L)
-            }
-        } else {
-            isContinuousRunning = false
-            broadcastAutoSolveState("Selesai!", null, false)
-        }
+        isContinuousRunning = false
+        broadcastAutoSolveState("Selesai!", null, false)
     }
 
     private fun scheduleNextLoopStep(delayMs: Long) {
@@ -1473,6 +1474,50 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
 
     private fun formatDelay(ms: Long): String {
         return if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
+    }
+
+    private fun clickChoiceNodeDirectOrGesture(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
+        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            onComplete(true)
+            return
+        }
+
+        var parent = node.parent
+        while (parent != null) {
+            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                onComplete(true)
+                return
+            }
+            parent = parent.parent
+        }
+
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() <= 0 || rect.height() <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            onComplete(false)
+            return
+        }
+
+        val tapX = rect.centerX().toFloat()
+        val tapY = rect.centerY().toFloat()
+
+        val path = Path().apply { moveTo(tapX, tapY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+
+        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                onComplete(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                onComplete(false)
+            }
+        }, null)
+
+        if (!dispatched) {
+            onComplete(false)
+        }
     }
 
     private fun clickNodeWithHumanization(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
