@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.R
 
@@ -81,7 +82,10 @@ class FloatingMenuService : Service(), OverlayWindowHost {
         x: Int,
         y: Int
     ): WindowManager.LayoutParams {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val imeToken = ClestialIME.instance?.window?.window?.attributes?.token
+        val overlayType = if (imeToken != null) {
+            WindowManager.LayoutParams.TYPE_INPUT_METHOD
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
             @Suppress("DEPRECATION")
@@ -96,6 +100,9 @@ class FloatingMenuService : Service(), OverlayWindowHost {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
+            if (imeToken != null) {
+                token = imeToken
+            }
             this.gravity = gravity
             this.x = x
             this.y = y

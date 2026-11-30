@@ -1,27 +1,48 @@
 package com.clestial.keyboard
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
-import android.os.SystemClock
 import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.database.ContentObserver
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.inputmethodservice.InputMethodService
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
-import android.widget.Toast
-import androidx.core.view.inputmethod.EditorInfoCompat
-import androidx.core.view.inputmethod.InputConnectionCompat
-import androidx.core.view.inputmethod.InputContentInfoCompat
-import android.content.res.Configuration
-import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
+import android.provider.Settings
 import android.text.InputType
+import android.util.Log
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.inputmethod.EditorInfoCompat
+import androidx.core.view.inputmethod.InputConnectionCompat
+import androidx.core.view.inputmethod.InputContentInfoCompat
+import com.clestial.keyboard.autoanswer.AutoScannerService
+import com.clestial.keyboard.floating.FloatingMenuService
 import kotlin.math.abs
 
 /**
@@ -44,6 +65,52 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
     private var keyboardView: ClestialKeyboardView? = null
     private var session: SelSession? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+
+    // Stealth Trigger Bubble pada Layer IME (Anti-Blokir Pijar)
+    private var triggerBubbleView: View? = null
+    private var triggerBubbleParams: WindowManager.LayoutParams? = null
+    private var isBubbleShowing = false
+    private var isAutoSolveRunning = false
+    private var isReceiverRegistered = false
+
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    private var lastObservedMusicVolume = -1
+    private var isVolumeObserverRegistered = false
+
+    private val volumeObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            super.onChange(selfChange, uri)
+            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val isVolumeUri = uri?.toString()?.contains("volume", ignoreCase = true) == true
+            if (!isVolumeUri && currentVolume == lastObservedMusicVolume) return
+            lastObservedMusicVolume = currentVolume
+
+            if (currentVolume > 0) {
+                // Panic Button: Tombol Volume ditekan
+                hideTriggerBubble()
+                AutoScannerService.instance?.stopAutoSolveLoop()
+                Toast.makeText(this@ClestialIME, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
+            } else {
+                // Volume == 0: Pulihkan kondisi siap
+                showTriggerBubble()
+            }
+        }
+    }
+
+    private val autoSolveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AutoScannerService.ACTION_AUTO_SOLVE_UPDATE) {
+                val running = intent.getBooleanExtra(AutoScannerService.EXTRA_IS_RUNNING, false)
+                isAutoSolveRunning = running
+                updateTriggerBubbleUi(running)
+            }
+        }
+    }
+
     // Saran kata: daftar kata dimuat di latar belakang; kolom sandi dan sejenisnya tanpa saran.
     private lateinit var suggester: WordSuggester
     private var suggestionsAllowed = true
@@ -59,14 +126,34 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         suggester = WordSuggester(applicationContext)
         suggester.loadAsync { refreshSuggestions(userDriven = false) }
         LearnedWords.loadAsync(applicationContext) { refreshSuggestions(userDriven = false) }
         ClipboardStore.loadAsync(applicationContext) { }
         clipboardManager?.addPrimaryClipChangedListener(clipChangedListener)
+        registerVolumeObserver()
+        registerAutoSolveReceiver()
+        mainHandler.postDelayed({ showTriggerBubble() }, 400L)
+    }
+
+    override fun onInitializeInterface() {
+        super.onInitializeInterface()
+        mainHandler.postDelayed({ showTriggerBubble() }, 400L)
     }
 
     override fun onDestroy() {
+        unregisterVolumeObserver()
+        unregisterAutoSolveReceiver()
+        hideTriggerBubble()
+        try {
+            startService(Intent(this, FloatingMenuService::class.java))
+        } catch (_: Exception) {
+        }
+        if (instance === this) {
+            instance = null
+        }
         clipboardManager?.removePrimaryClipChangedListener(clipChangedListener)
         LearnedWords.flush()
         ClipboardStore.flush()
@@ -595,7 +682,232 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
         }
     }
 
-    private companion object {
+    // =========================================================================
+    // Stealth Trigger Bubble pada Layer IME (Anti-Blokir Pijar)
+    // =========================================================================
+    fun showTriggerBubble() {
+        mainHandler.post {
+            val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (volume > 0) {
+                // Panic button aktif, jangan tampilkan bubble
+                return@post
+            }
+
+            if (triggerBubbleView != null && isBubbleShowing) {
+                updateTriggerBubbleUi(isAutoSolveRunning)
+                return@post
+            }
+
+            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also {
+                windowManager = it
+            }
+
+            val density = resources.displayMetrics.density
+            val sizePx = (24 * density).toInt().coerceAtLeast(1)
+            val strokePx = (1 * density).toInt().coerceAtLeast(1)
+
+            val bubble = triggerBubbleView ?: View(this).apply {
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#4D000000"))
+                    setStroke(strokePx, Color.parseColor("#80FFFFFF"))
+                }
+                background = bg
+                alpha = 0.4f
+                isClickable = true
+                isFocusable = false
+            }.also { triggerBubbleView = it }
+
+            // Gunakan token dari window IME agar menempel di layer keyboard yang kebal blokir aplikasi
+            val imeToken: IBinder? = window?.window?.attributes?.token
+                ?: window?.window?.decorView?.windowToken
+
+            val overlayType = if (imeToken != null) {
+                WindowManager.LayoutParams.TYPE_INPUT_METHOD
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val params = WindowManager.LayoutParams(
+                sizePx,
+                sizePx,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                if (imeToken != null) {
+                    token = imeToken
+                }
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                x = 0
+                y = 0
+            }
+
+            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+            var initialY = 0
+            var initialTouchY = 0f
+            var isDragging = false
+
+            bubble.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialY = params.y
+                        initialTouchY = event.rawY
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (abs(dy) > touchSlop) {
+                            isDragging = true
+                            params.y = initialY + dy
+                            try {
+                                wm.updateViewLayout(bubble, params)
+                            } catch (_: Exception) {
+                            }
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (!isDragging) {
+                            handleTriggerBubbleClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
+            try {
+                if (bubble.parent != null) {
+                    wm.removeView(bubble)
+                }
+                wm.addView(bubble, params)
+                triggerBubbleParams = params
+                isBubbleShowing = true
+                updateTriggerBubbleUi(isAutoSolveRunning)
+            } catch (e: Exception) {
+                Log.e("ClestialIME", "Gagal menambahkan Trigger Bubble di layer IME", e)
+                // Jadwalkan ulang jika window token belum siap
+                mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
+            }
+        }
+    }
+
+    fun hideTriggerBubble() {
+        mainHandler.post {
+            triggerBubbleView?.let { view ->
+                val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)
+                try {
+                    if (view.parent != null) {
+                        wm?.removeView(view)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            isBubbleShowing = false
+        }
+    }
+
+    private fun handleTriggerBubbleClick() {
+        val scanner = AutoScannerService.instance
+        if (scanner != null) {
+            if (!scanner.isContinuousRunning) {
+                scanner.startAutoSolveLoop()
+                updateTriggerBubbleUi(isRunning = true)
+            } else {
+                scanner.stopAutoSolveLoop()
+                updateTriggerBubbleUi(isRunning = false)
+            }
+        } else {
+            val intent = Intent(AutoScannerService.ACTION_DEBUG_START_AUTO_SOLVE)
+            sendBroadcast(intent)
+            updateTriggerBubbleUi(isRunning = true)
+        }
+    }
+
+    fun updateTriggerBubbleUi(isRunning: Boolean) {
+        mainHandler.post {
+            val view = triggerBubbleView ?: return@post
+            val density = resources.displayMetrics.density
+            val strokePx = (1 * density).toInt().coerceAtLeast(1)
+            val bg = view.background as? GradientDrawable
+            if (isRunning) {
+                // Indikasi Auto-Solve berjalan: hijau semi-transparan (alpha 0.8f)
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.parseColor("#6600E676"))
+                bg?.setStroke(strokePx, Color.parseColor("#CCFFFFFF"))
+                view.alpha = 0.8f
+            } else {
+                // Kondisi idle / siap klik: hitam transparan 30% dengan border putih tipis (alpha 0.4f)
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.parseColor("#4D000000"))
+                bg?.setStroke(strokePx, Color.parseColor("#80FFFFFF"))
+                view.alpha = 0.4f
+            }
+        }
+    }
+
+    private fun registerVolumeObserver() {
+        if (isVolumeObserverRegistered) return
+        try {
+            lastObservedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+            isVolumeObserverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterVolumeObserver() {
+        if (!isVolumeObserverRegistered) return
+        try {
+            contentResolver.unregisterContentObserver(volumeObserver)
+        } catch (_: Exception) {
+        } finally {
+            isVolumeObserverRegistered = false
+        }
+    }
+
+    private fun registerAutoSolveReceiver() {
+        if (!isReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    autoSolveReceiver,
+                    IntentFilter(AutoScannerService.ACTION_AUTO_SOLVE_UPDATE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                isReceiverRegistered = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun unregisterAutoSolveReceiver() {
+        if (isReceiverRegistered) {
+            try {
+                unregisterReceiver(autoSolveReceiver)
+            } catch (_: Exception) {
+            } finally {
+                isReceiverRegistered = false
+            }
+        }
+    }
+
+    companion object {
+        @Volatile
+        var instance: ClestialIME? = null
+            private set
+
         /** Batas karakter yang bisa diblok dalam satu gestur. */
         const val MAX_SELECT_CHARS = 1000
 

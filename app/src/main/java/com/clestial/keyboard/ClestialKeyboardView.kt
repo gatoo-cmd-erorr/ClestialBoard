@@ -1569,9 +1569,6 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        AutoScannerService.instance?.setKeyboardOpen(true)
-        com.clestial.keyboard.floating.OverlayAccessibilityService.instance?.setKeyboardOpen(true)
-        com.clestial.keyboard.floating.FloatingMenuService.instance?.setKeyboardOpen(true)
         if (!isAutoSolveReceiverRegistered) {
             try {
                 ContextCompat.registerReceiver(
@@ -1588,9 +1585,6 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        AutoScannerService.instance?.setKeyboardOpen(false)
-        com.clestial.keyboard.floating.OverlayAccessibilityService.instance?.setKeyboardOpen(false)
-        com.clestial.keyboard.floating.FloatingMenuService.instance?.setKeyboardOpen(false)
         cancelTouches()
         statusBlinkAnimator?.cancel()
         statusBlinkAnimator = null
@@ -1606,10 +1600,6 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        val isOpen = (visibility == VISIBLE)
-        AutoScannerService.instance?.setKeyboardOpen(isOpen)
-        com.clestial.keyboard.floating.OverlayAccessibilityService.instance?.setKeyboardOpen(isOpen)
-        com.clestial.keyboard.floating.FloatingMenuService.instance?.setKeyboardOpen(isOpen)
         if (visibility != VISIBLE) {
             cancelTouches()
             invalidate()

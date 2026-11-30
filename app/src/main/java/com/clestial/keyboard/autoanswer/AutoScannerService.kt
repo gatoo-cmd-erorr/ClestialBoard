@@ -86,57 +86,8 @@ class AutoScannerService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var immersiveOverlayView: View? = null
 
-    // Stealth Trigger Bubble untuk Halaman PG Ujian (Tanpa Input/Keyboard)
-    private var triggerBubbleView: View? = null
-    private var triggerBubbleParams: WindowManager.LayoutParams? = null
-    private var isKeyboardOpen: Boolean = false
-
     var isPaused: Boolean = false
-        private set
     private var lastQuestionText: String = ""
-
-    private val audioManager by lazy {
-        getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    }
-    private var lastObservedMusicVolume = -1
-    private var isVolumeObserverRegistered = false
-
-    private val volumeObserver = object : ContentObserver(mainHandler) {
-        override fun onChange(selfChange: Boolean, uri: Uri?) {
-            super.onChange(selfChange, uri)
-            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            val isVolumeUri = uri?.toString()?.contains("volume", ignoreCase = true) == true
-            if (!isVolumeUri && currentVolume == lastObservedMusicVolume) return
-            lastObservedMusicVolume = currentVolume
-
-            if (currentVolume > 0) {
-                // Panic Button: Tombol Volume ditekan
-                // a. Set isPaused = true
-                isPaused = true
-                // b. Hentikan loop (stopAutoSolveLoop())
-                stopAutoSolveLoop()
-                // c. Hapus semua antrean klik yang tertunda menggunakan handler.removeCallbacksAndMessages(null)
-                mainHandler.removeCallbacksAndMessages(null)
-                pendingClickRunnable = null
-                pendingLoopRunnable = null
-                // d. Sembunyikan Trigger Bubble sepenuhnya (View.GONE)
-                triggerBubbleView?.visibility = View.GONE
-                com.clestial.keyboard.floating.OverlayAccessibilityService.instance?.hideTriggerBubble()
-                // e. Tampilkan Toast "Sistem Sembunyi"
-                Toast.makeText(this@AutoScannerService, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
-            } else {
-                // Volume == 0: Pulihkan kondisi siap
-                // a. Set isPaused = false
-                isPaused = false
-                // b. Tampilkan Trigger Bubble (View.VISIBLE)
-                if (!isKeyboardOpen) {
-                    triggerBubbleView?.visibility = View.VISIBLE
-                    updateTriggerBubbleUi(isContinuousRunning)
-                }
-                // c. JANGAN otomatis jalankan Auto-Solve. Biarkan user yang menekan bubble jika ingin melanjutkan.
-            }
-        }
-    }
 
     private var lastQuestionStem: String = ""
     private var lastAnswerTimeMs: Long = 0L
@@ -202,8 +153,6 @@ class AutoScannerService : AccessibilityService() {
             )
         } catch (_: Exception) {
         }
-        showTriggerBubble()
-        registerVolumeObserver()
         onStatusChangedListener?.invoke(true)
     }
 
@@ -407,8 +356,6 @@ class AutoScannerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         stopGeneration()
-        unregisterVolumeObserver()
-        hideTriggerBubble()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
         loopHttpClient.dispatcher.cancelAll()
@@ -522,11 +469,9 @@ class AutoScannerService : AccessibilityService() {
         pendingClickRunnable = null
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingLoopRunnable = null
-        updateTriggerBubbleUi(false)
     }
 
     private fun broadcastAutoSolveState(status: String, answerText: String?, isRunning: Boolean) {
-        updateTriggerBubbleUi(isRunning)
         mainHandler.post {
             val intent = Intent(ACTION_AUTO_SOLVE_UPDATE).apply {
                 setPackage(packageName)
@@ -1777,172 +1722,6 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
                 onResult(null)
             }
         }, 120)
-    }
-
-    // =========================================================================
-    // Stealth Trigger Bubble untuk Halaman PG Ujian (Tanpa Input/Keyboard)
-    // =========================================================================
-    fun showTriggerBubble() {
-        mainHandler.post {
-            if (com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive && triggerBubbleView == null) {
-                // Sudah ada overlay lain yang meng-handle
-                return@post
-            }
-            if (triggerBubbleView != null) {
-                updateTriggerBubbleUi(isContinuousRunning)
-                return@post
-            }
-            val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return@post
-            val density = resources.displayMetrics.density
-            val sizePx = (20 * density).toInt().coerceAtLeast(1)
-
-            val bubble = View(this).apply {
-                val bg = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.WHITE)
-                }
-                background = bg
-                alpha = 0.15f
-                isClickable = true
-                isFocusable = false
-            }
-
-            val params = WindowManager.LayoutParams(
-                sizePx,
-                sizePx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.END
-                x = 0
-                y = 0
-            }
-
-            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-            var initialY = 0
-            var initialTouchY = 0f
-            var isDragging = false
-
-            bubble.setOnTouchListener { _, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initialY = params.y
-                        initialTouchY = event.rawY
-                        isDragging = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dy = (event.rawY - initialTouchY).toInt()
-                        if (abs(dy) > touchSlop) {
-                            isDragging = true
-                            params.y = initialY + dy
-                            try {
-                                wm.updateViewLayout(bubble, params)
-                            } catch (_: Exception) {
-                            }
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!isDragging) {
-                            handleTriggerBubbleClick()
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            }
-
-            try {
-                wm.addView(bubble, params)
-                triggerBubbleView = bubble
-                triggerBubbleParams = params
-                com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive = true
-                updateTriggerBubbleUi(isContinuousRunning)
-            } catch (e: Exception) {
-                Log.e("AutoScannerService", "Gagal menambahkan Trigger Bubble", e)
-            }
-        }
-    }
-
-    fun hideTriggerBubble() {
-        mainHandler.post {
-            triggerBubbleView?.let { view ->
-                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
-                try {
-                    wm?.removeView(view)
-                } catch (_: Exception) {
-                }
-            }
-            triggerBubbleView = null
-            triggerBubbleParams = null
-            com.clestial.keyboard.floating.OverlayAccessibilityService.isTriggerBubbleActive = false
-        }
-    }
-
-    private fun handleTriggerBubbleClick() {
-        if (!isContinuousRunning) {
-            isPaused = false
-            startAutoSolveLoop()
-        } else {
-            stopAutoSolveLoop()
-        }
-    }
-
-    fun updateTriggerBubbleUi(isRunning: Boolean) {
-        mainHandler.post {
-            val view = triggerBubbleView ?: return@post
-            if (isPaused || isKeyboardOpen) {
-                view.visibility = View.GONE
-                return@post
-            }
-            val bg = view.background as? GradientDrawable
-            if (isRunning) {
-                // Indikasi Auto-Solve berjalan: hijau redup (alpha 0.25f)
-                view.visibility = View.VISIBLE
-                bg?.setColor(Color.parseColor("#00E676"))
-                view.alpha = 0.25f
-            } else {
-                // Kondisi idle / siap klik: transparan 15% (alpha 0.15f)
-                view.visibility = View.VISIBLE
-                bg?.setColor(Color.WHITE)
-                view.alpha = 0.15f
-            }
-        }
-    }
-
-    fun setKeyboardOpen(isOpen: Boolean) {
-        mainHandler.post {
-            isKeyboardOpen = isOpen
-            updateTriggerBubbleUi(isContinuousRunning)
-        }
-    }
-
-    private fun registerVolumeObserver() {
-        if (isVolumeObserverRegistered) return
-        try {
-            lastObservedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            contentResolver.registerContentObserver(
-                Settings.System.CONTENT_URI,
-                true,
-                volumeObserver
-            )
-            isVolumeObserverRegistered = true
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun unregisterVolumeObserver() {
-        if (!isVolumeObserverRegistered) return
-        try {
-            contentResolver.unregisterContentObserver(volumeObserver)
-        } catch (_: Exception) {
-        } finally {
-            isVolumeObserverRegistered = false
-        }
     }
 
     private fun extractQuestionStem(screenText: String): String {
