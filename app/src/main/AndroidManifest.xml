@@ -56,6 +56,13 @@
             android:exported="true" />
 
         <activity
+            android:name=".DebugAutoSolveActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
+
+        <activity
             android:name=".SettingsActivity"
             android:exported="true" />
 
