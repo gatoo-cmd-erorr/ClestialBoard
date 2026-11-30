@@ -3,10 +3,12 @@ package com.clestial.keyboard.autoanswer
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.ActivityManager
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -57,6 +59,7 @@ class AutoScannerService : AccessibilityService() {
         var onProgressUpdateListener: ((Int, Int) -> Unit)? = null
 
         const val ACTION_AUTO_SOLVE_UPDATE = "com.clestial.keyboard.ACTION_AUTO_SOLVE_UPDATE"
+        const val ACTION_DEBUG_START_AUTO_SOLVE = "com.clestial.keyboard.ACTION_DEBUG_START_AUTO_SOLVE"
         const val EXTRA_STATUS = "extra_status"
         const val EXTRA_ANSWER_TEXT = "extra_answer_text"
         const val EXTRA_IS_RUNNING = "extra_is_running"
@@ -77,6 +80,15 @@ class AutoScannerService : AccessibilityService() {
     private var lastAnswerTimeMs: Long = 0L
     private var lastPinBypassMs: Long = 0L
     private var isScanningOrAnswering = false
+    private var allowOwnPackageNodes = false
+    private val debugTriggerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_DEBUG_START_AUTO_SOLVE) {
+                Log.d("AutoScannerService", "Debug broadcast received -> startAutoSolveLoop()")
+                startAutoSolveLoop()
+            }
+        }
+    }
     private var pendingClickRunnable: Runnable? = null
     private var pendingLoopRunnable: Runnable? = null
     private val loopExecutor = Executors.newSingleThreadExecutor()
@@ -118,6 +130,15 @@ class AutoScannerService : AccessibilityService() {
         }
         if (prefs.hideNavigationEnabled) {
             setImmersiveMode(true)
+        }
+        try {
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                debugTriggerReceiver,
+                IntentFilter(ACTION_DEBUG_START_AUTO_SOLVE),
+                androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            )
+        } catch (_: Exception) {
         }
         onStatusChangedListener?.invoke(true)
     }
@@ -317,6 +338,10 @@ class AutoScannerService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(debugTriggerReceiver)
+        } catch (_: Exception) {
+        }
         stopGeneration()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
@@ -456,6 +481,7 @@ class AutoScannerService : AccessibilityService() {
 
         val nodes = collectNodesDeep(root)
         val screenText = nodes.joinToString("\n") { it.text }.trim()
+        Log.d("AutoScannerService", "LoopStep nodes=${nodes.size}, textLen=${screenText.length}")
 
         if (findButtonByKeywords(nodes, listOf("selesai", "finish")) != null &&
             findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut")) == null &&
@@ -577,6 +603,7 @@ class AutoScannerService : AccessibilityService() {
 
     private fun handleLoopAiReply(formattedReply: String) {
         if (!isContinuousRunning) return
+        Log.d("AutoScannerService", "AI Reply: $formattedReply")
         broadcastAutoSolveState("Auto-Solving...", formattedReply, true)
 
         val root = rootInActiveWindow
@@ -586,6 +613,7 @@ class AutoScannerService : AccessibilityService() {
         }
         val nodes = collectNodesDeep(root)
         val parsed = AiRouterClient.parseAutoSolveReply(formattedReply)
+        Log.d("AutoScannerService", "Parsed TIPE=${parsed.type}, letters=${parsed.letters}, tf=${parsed.trueFalseItems}")
 
         when (parsed.type) {
             AiRouterClient.ExamQuestionType.ISIAN -> {
@@ -646,12 +674,17 @@ class AutoScannerService : AccessibilityService() {
         }
         val target = findCheckableOptionNode(root, nodes, letters[index])
         if (target != null && !target.isChecked) {
-            clickNodeWithHumanization(target) {
+            val cRect = Rect()
+            target.getBoundsInScreen(cRect)
+            Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} bounds=$cRect")
+            clickNodeWithHumanization(target) { ok ->
+                Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} result=$ok")
                 mainHandler.postDelayed({
                     clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
                 }, 260L)
             }
         } else {
+            Log.d("AutoScannerService", "PG_KOMPLEKS skip opt=${letters[index]} targetNull=${target == null}")
             clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
         }
     }
@@ -689,7 +722,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun collectCheckableNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || node.packageName?.toString() == packageName) return
+        if (node == null || isOwnPackageBlocked(node)) return
         val cls = node.className?.toString().orEmpty()
         if (node.isCheckable || cls.contains("CheckBox", ignoreCase = true)) {
             out.add(node)
@@ -742,12 +775,17 @@ class AutoScannerService : AccessibilityService() {
         }
 
         if (targetButton != null && !targetButton.isChecked) {
-            clickNodeWithHumanization(targetButton) {
+            val bRect = Rect()
+            targetButton.getBoundsInScreen(bRect)
+            Log.d("AutoScannerService", "BENAR_SALAH click row=$index isBenar=$isBenar bounds=$bRect")
+            clickNodeWithHumanization(targetButton) { ok ->
+                Log.d("AutoScannerService", "BENAR_SALAH click result=$ok")
                 mainHandler.postDelayed({
                     executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
                 }, 260L)
             }
         } else {
+            Log.d("AutoScannerService", "BENAR_SALAH skip row=$index targetNull=${targetButton == null}")
             executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
         }
     }
@@ -756,7 +794,7 @@ class AutoScannerService : AccessibilityService() {
         node: AccessibilityNodeInfo?,
         out: MutableList<Pair<AccessibilityNodeInfo, Rect>>
     ) {
-        if (node == null || node.packageName?.toString() == packageName) return
+        if (node == null || isOwnPackageBlocked(node)) return
         val cls = node.className?.toString().orEmpty()
         if (node.isCheckable ||
             cls.contains("RadioButton", ignoreCase = true) ||
@@ -833,7 +871,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null || node.packageName?.toString() == packageName) return null
+        if (node == null || isOwnPackageBlocked(node)) return null
         val cls = node.className?.toString().orEmpty()
         if (node.isEditable || cls.contains("EditText", ignoreCase = true)) {
             return node
@@ -878,7 +916,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun collectChoiceWidgets(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
-        if (node == null || node.packageName?.toString() == packageName) return
+        if (node == null || isOwnPackageBlocked(node)) return
         val cls = node.className?.toString().orEmpty()
         if (cls.contains("RadioButton", ignoreCase = true) ||
             cls.contains("CheckBox", ignoreCase = true) ||
@@ -931,7 +969,7 @@ class AutoScannerService : AccessibilityService() {
         node: AccessibilityNodeInfo?,
         out: MutableList<Pair<AccessibilityNodeInfo, Rect>>
     ) {
-        if (node == null || node.packageName?.toString() == packageName) return
+        if (node == null || isOwnPackageBlocked(node)) return
         if (node.isClickable && node.isVisibleToUser) {
             val rect = Rect()
             node.getBoundsInScreen(rect)
@@ -1006,10 +1044,15 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun collectNodesDeep(root: AccessibilityNodeInfo): List<ScannedNode> {
+        allowOwnPackageNodes = (root.packageName?.toString() == packageName)
         val out = ArrayList<ScannedNode>()
         val seenKeys = HashSet<String>()
         traverseNodesDeep(root, out, seenKeys)
         return out
+    }
+
+    private fun isOwnPackageBlocked(node: AccessibilityNodeInfo): Boolean {
+        return !allowOwnPackageNodes && node.packageName?.toString() == packageName
     }
 
     private fun traverseNodesDeep(
@@ -1018,7 +1061,7 @@ class AutoScannerService : AccessibilityService() {
         seenKeys: MutableSet<String>
     ) {
         if (node == null) return
-        if (node.packageName?.toString() == packageName) return
+        if (isOwnPackageBlocked(node)) return
 
         val text = node.text?.toString()?.trim().orEmpty()
         val desc = node.contentDescription?.toString()?.trim().orEmpty()
