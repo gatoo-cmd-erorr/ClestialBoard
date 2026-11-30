@@ -1,11 +1,16 @@
 package com.clestial.keyboard
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.ClipboardManager
 import android.content.ClipData
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
@@ -31,6 +36,8 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.Button
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -370,8 +377,12 @@ class ClestialKeyboardView(context: Context) : View(context) {
     // Panel AI Scan & Riwayat Undo di atas keyboard (alat ke-9 di bilah Tools).
     private val aiScanHistory = ArrayList<String>()
     private var kbAiPanelRoot: View? = null
+    private var btnKbAutoSolve: Button? = null
+    private var pbKbAiProgress: ProgressBar? = null
     private var tvKbAiStatus: TextView? = null
     private var tvKbAiResult: TextView? = null
+    private var statusBlinkAnimator: ObjectAnimator? = null
+    private var isAutoSolveReceiverRegistered = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val kbScanExecutor = Executors.newSingleThreadExecutor()
     private val kbScanHttpClient by lazy {
@@ -380,6 +391,21 @@ class ClestialKeyboardView(context: Context) : View(context) {
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
+    }
+    private val autoSolveReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            if (intent?.action != AutoScannerService.ACTION_AUTO_SOLVE_UPDATE) return
+            val status = intent.getStringExtra(AutoScannerService.EXTRA_STATUS).orEmpty()
+            val answerText = intent.getStringExtra(AutoScannerService.EXTRA_ANSWER_TEXT)
+            val isRunning = intent.getBooleanExtra(AutoScannerService.EXTRA_IS_RUNNING, false)
+            updateAutoSolveUiState(isRunning = isRunning, statusText = status)
+            if (!answerText.isNullOrBlank()) {
+                if (aiScanHistory.lastOrNull() != answerText) {
+                    aiScanHistory.add(answerText)
+                }
+                tvKbAiResult?.text = answerText
+            }
+        }
     }
 
     // Panel Modul Matematika SMP Kelas 9 (11 Modul Eksak dalam keyboard).
@@ -854,12 +880,42 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     fun attachAiScanPanel(panelRoot: View) {
         kbAiPanelRoot = panelRoot
+        btnKbAutoSolve = panelRoot.findViewById(R.id.btnKbAutoSolve)
+        pbKbAiProgress = panelRoot.findViewById(R.id.pbKbAiProgress)
         tvKbAiStatus = panelRoot.findViewById(R.id.tvKbAiStatus)
         tvKbAiResult = panelRoot.findViewById(R.id.tvKbAiResult)
 
-        // Tombol X: hanya menyembunyikan panel tanpa menghapus history
+        // Sinkronkan status awal bila Auto-Solve masih jalan di background
+        val runningNow = AutoScannerService.instance?.isContinuousRunning == true
+        updateAutoSolveUiState(
+            isRunning = runningNow,
+            statusText = if (runningNow) "Auto-Solving..." else ""
+        )
+
+        // Tombol X: hanya menyembunyikan panel (tidak menghapus history / tidak menghentikan loop)
         panelRoot.findViewById<View>(R.id.btnKbAiClose)?.setOnClickListener {
             kbAiPanelRoot?.visibility = View.GONE
+        }
+
+        // Tombol Scan Layar: selalu pindai layar baru ke Gemini
+        panelRoot.findViewById<View>(R.id.btnKbScanScreen)?.setOnClickListener {
+            runFreshScanToKeyboardPanel()
+        }
+
+        // Tombol Start / Stop Auto Solve
+        btnKbAutoSolve?.setOnClickListener {
+            val service = AutoScannerService.instance
+            if (service == null) {
+                Toast.makeText(context, "Aktifkan Aksesibilitas Clestial untuk Auto-Solve", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (service.isContinuousRunning) {
+                service.stopAutoSolveLoop()
+                updateAutoSolveUiState(isRunning = false, statusText = "Dihentikan")
+            } else {
+                updateAutoSolveUiState(isRunning = true, statusText = "Auto-Solving...")
+                service.startAutoSolveLoop()
+            }
         }
 
         // Tombol Undo: hapus hasil terakhir dan tampilkan hasil sebelumnya
@@ -869,18 +925,18 @@ class ClestialKeyboardView(context: Context) : View(context) {
             }
             val prev = aiScanHistory.lastOrNull()
             if (prev != null) {
-                tvKbAiStatus?.visibility = View.INVISIBLE
+                setPanelScanning(false)
                 tvKbAiResult?.text = prev
             } else {
-                tvKbAiStatus?.visibility = View.INVISIBLE
-                tvKbAiResult?.text = "Riwayat kosong. Ketuk Scan AI untuk memindai layar."
+                setPanelScanning(false)
+                tvKbAiResult?.text = "Riwayat kosong. Ketuk Scan Layar untuk memindai."
             }
         }
 
         // Tombol SALIN
         panelRoot.findViewById<View>(R.id.btnKbAiCopy)?.setOnClickListener {
             val text = tvKbAiResult?.text?.toString()?.trim().orEmpty()
-            if (text.isNotEmpty() && !text.startsWith("Riwayat kosong") && !text.startsWith("Ketuk Scan AI")) {
+            if (text.isNotEmpty() && !text.startsWith("Riwayat kosong") && !text.startsWith("Siap.")) {
                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("Jawaban Scan AI", text))
                 Toast.makeText(context, "Jawaban disalin!", Toast.LENGTH_SHORT).show()
@@ -906,26 +962,69 @@ class ClestialKeyboardView(context: Context) : View(context) {
         }
     }
 
+    private fun setPanelScanning(scanning: Boolean, statusLabel: String = "Memindai...") {
+        pbKbAiProgress?.visibility = if (scanning) View.VISIBLE else View.GONE
+        tvKbAiStatus?.apply {
+            if (scanning && statusLabel.isNotBlank()) {
+                text = statusLabel
+                visibility = View.VISIBLE
+            } else {
+                visibility = View.GONE
+            }
+        }
+    }
+
+    private fun updateAutoSolveUiState(isRunning: Boolean, statusText: String) {
+        btnKbAutoSolve?.apply {
+            text = if (isRunning) "Stop Solve" else "Auto Solve"
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                Color.parseColor(if (isRunning) "#DC2626" else "#059669")
+            )
+        }
+        pbKbAiProgress?.visibility = if (isRunning) View.VISIBLE else View.GONE
+        statusBlinkAnimator?.cancel()
+        statusBlinkAnimator = null
+        tvKbAiStatus?.alpha = 1f
+        if (isRunning) {
+            tvKbAiStatus?.apply {
+                text = statusText.ifBlank { "Auto-Solving..." }
+                visibility = View.VISIBLE
+                statusBlinkAnimator = ObjectAnimator.ofFloat(this, "alpha", 1f, 0.25f).apply {
+                    duration = 550L
+                    repeatCount = ValueAnimator.INFINITE
+                    repeatMode = ValueAnimator.REVERSE
+                    start()
+                }
+            }
+        } else {
+            tvKbAiStatus?.visibility = View.GONE
+        }
+    }
+
     private fun onToolbarScanAiClicked() {
         val root = kbAiPanelRoot ?: return
         root.visibility = View.VISIBLE
 
         // Jika sudah ada hasil di history, langsung tampilkan hasil TERAKHIR tanpa tembak API ulang
         if (aiScanHistory.isNotEmpty()) {
-            tvKbAiStatus?.visibility = View.INVISIBLE
+            val runningNow = AutoScannerService.instance?.isContinuousRunning == true
+            if (!runningNow) setPanelScanning(false)
             tvKbAiResult?.text = aiScanHistory.last()
             return
         }
 
-        tvKbAiStatus?.apply {
-            text = "Memindai..."
-            visibility = View.VISIBLE
-        }
+        runFreshScanToKeyboardPanel()
+    }
+
+    private fun runFreshScanToKeyboardPanel() {
+        val root = kbAiPanelRoot ?: return
+        root.visibility = View.VISIBLE
+        setPanelScanning(true, "Memindai...")
         tvKbAiResult?.text = "Mengambil tangkapan layar..."
 
         val service = AutoScannerService.instance
         if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            tvKbAiStatus?.visibility = View.INVISIBLE
+            setPanelScanning(false)
             tvKbAiResult?.text = "Aktifkan Aksesibilitas Clestial (Android 11+) untuk Scan Layar."
             return
         }
@@ -933,7 +1032,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         service.captureFullScreenBitmap { bitmap ->
             if (bitmap == null) {
                 mainHandler.post {
-                    tvKbAiStatus?.visibility = View.INVISIBLE
+                    setPanelScanning(false)
                     tvKbAiResult?.text = "Gagal memindai, coba lagi"
                     Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
                 }
@@ -951,7 +1050,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
                 if (base64Jpeg.isBlank()) {
                     mainHandler.post {
-                        tvKbAiStatus?.visibility = View.INVISIBLE
+                        setPanelScanning(false)
                         tvKbAiResult?.text = "Gagal memindai, coba lagi"
                         Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
                     }
@@ -974,7 +1073,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
                     override fun onFailure(call: Call, e: IOException) {
                         Log.e("KeyboardAiScan", "Gagal memindai, coba lagi", e)
                         mainHandler.post {
-                            tvKbAiStatus?.visibility = View.INVISIBLE
+                            setPanelScanning(false)
                             tvKbAiResult?.text = "Gagal memindai, coba lagi"
                             Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
                         }
@@ -986,7 +1085,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
                         if (!ok) {
                             Log.e("KeyboardAiScan", "Gagal memindai HTTP ${response.code}: ${rawBody.take(250)}")
                             mainHandler.post {
-                                tvKbAiStatus?.visibility = View.INVISIBLE
+                                setPanelScanning(false)
                                 tvKbAiResult?.text = "Gagal memindai, coba lagi"
                                 Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
                             }
@@ -1021,7 +1120,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
                         }
 
                         mainHandler.post {
-                            tvKbAiStatus?.visibility = View.INVISIBLE
+                            setPanelScanning(false)
                             if (formatted.isNotBlank()) {
                                 aiScanHistory.add(formatted)
                                 tvKbAiResult?.text = formatted
@@ -1468,9 +1567,35 @@ class ClestialKeyboardView(context: Context) : View(context) {
         previewPointer = -1
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!isAutoSolveReceiverRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    context,
+                    autoSolveReceiver,
+                    IntentFilter(AutoScannerService.ACTION_AUTO_SOLVE_UPDATE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                isAutoSolveReceiverRegistered = true
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         cancelTouches()
+        statusBlinkAnimator?.cancel()
+        statusBlinkAnimator = null
+        if (isAutoSolveReceiverRegistered) {
+            try {
+                context.unregisterReceiver(autoSolveReceiver)
+            } catch (_: Exception) {
+            } finally {
+                isAutoSolveReceiverRegistered = false
+            }
+        }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {

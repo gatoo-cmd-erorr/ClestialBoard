@@ -2023,64 +2023,20 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     }
 
     private fun startAutoSolveWithOverlay() {
-        if (activationOverlayView == null) createActivationOverlayView()
-        val actView = activationOverlayView ?: return
-        val actParams = activationOverlayParams ?: return
-
-        val circleView = actView.findViewById<View>(R.id.activationCircleView)
-        val iconView = actView.findViewById<View>(R.id.activationPowerIcon)
-        val tvStatus = actView.findViewById<TextView>(R.id.tvActivationStatus)
-
-        // Sembunyikan popup list, tampilkan activation overlay
+        // Auto-Solve kini dijalankan silent dari Panel AI Keyboard agar tidak menutupi layar
         hidePopupInternal(restoreBubble = false)
         hideBubble()
         hideDock()
         hideSelectionBox()
-
-        tvStatus?.text = "System Ready\nScanning layar..."
-        safeAddView(actView, actParams)
-        actView.visibility = View.VISIBLE
-        applyNavigationBarMode(actView, prefs.hideNavigationEnabled)
-        isActivationShowing = true
-        isAutoSolveSessionActive = true
-
-        if (circleView != null && iconView != null) {
-            startDynamicAnimation(circleView, iconView)
-        }
-
         val service = AutoScannerService.instance
         if (service != null) {
-            tvStatus?.text = "Scanning..."
-            service.triggerAutoAnswer(fromAutoEvent = false) { success, msg ->
-                mainHandler.post {
-                    if (!isAutoSolveSessionActive) return@post
-                    isAutoSolveSessionActive = false
-                    tvStatus?.text = msg
-                    hideActivationOverlayOnly()
-                    if (msg.isNotEmpty()) {
-                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    }
-                    showMainMenu()
-                }
-            }
+            service.startAutoSolveLoop()
         } else {
-            // Layanan aksesibilitas belum aktif: tampilkan animasi scanning lalu kembali ke menu utama
-            tvStatus?.text = "Scanning...\n(Izin Aksesibilitas diperlukan untuk Auto-Klik)"
-            pendingAutoSolveFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
-            val fallbackRunnable = Runnable {
-                pendingAutoSolveFallbackRunnable = null
-                if (!isAutoSolveSessionActive) return@Runnable
-                isAutoSolveSessionActive = false
-                hideActivationOverlayOnly()
-                Toast.makeText(
-                    context,
-                    "Aktifkan Aksesibilitas Clestial di Setelan Auto untuk Auto-Klik",
-                    Toast.LENGTH_LONG
-                ).show()
-                showMainMenu()
-            }
-            pendingAutoSolveFallbackRunnable = fallbackRunnable
-            mainHandler.postDelayed(fallbackRunnable, 4500L)
+            Toast.makeText(
+                context,
+                "Aktifkan Aksesibilitas Clestial di Setelan Auto untuk Auto-Klik",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 

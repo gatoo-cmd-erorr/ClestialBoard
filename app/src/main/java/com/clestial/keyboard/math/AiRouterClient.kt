@@ -1018,6 +1018,77 @@ Cek: ${solveResult.check}
         return TextAiResult(ok = false, error = lastError)
     }
 
+    enum class ExamQuestionType { PG, PG_KOMPLEKS, BENAR_SALAH, ISIAN }
+
+    data class ParsedAutoSolveReply(
+        val type: ExamQuestionType,
+        val keyRaw: String,
+        val letters: List<Char>,
+        val trueFalseItems: List<Pair<String, Boolean>>,
+        val essayText: String
+    )
+
+    fun parseAutoSolveReply(rawText: String): ParsedAutoSolveReply {
+        val clean = rawText.trim()
+        return try {
+            val typeMatch = Regex("""(?i)\[TIPE\s*:\s*([A-Z_]+)\]""").find(clean)
+            val rawType = typeMatch?.groupValues?.getOrNull(1)?.uppercase().orEmpty()
+
+            val kunciSegment = Regex("""(?i)\[KUNCI\]\s*([^|\n\r]+)""")
+                .find(clean)?.groupValues?.getOrNull(1)?.trim()
+                ?: clean.substringAfter("[KUNCI]", clean).substringBefore("|").trim()
+
+            val hasTrueFalse = rawType == "BENAR_SALAH" ||
+                Regex("""(?i)\b(benar|salah|true|false)\b""").containsMatchIn(kunciSegment)
+
+            val letters = Regex("""\b([A-E])\b""", RegexOption.IGNORE_CASE)
+                .findAll(kunciSegment)
+                .map { it.groupValues[1].uppercase()[0] }
+                .distinct()
+                .toList()
+
+            val resolvedType = when {
+                rawType == "BENAR_SALAH" || hasTrueFalse -> ExamQuestionType.BENAR_SALAH
+                rawType == "PG_KOMPLEKS" || (kunciSegment.contains(",") && letters.size > 1) -> ExamQuestionType.PG_KOMPLEKS
+                rawType == "ISIAN" || rawType == "URAIAN" || rawType == "ESAI" -> ExamQuestionType.ISIAN
+                letters.size > 1 -> ExamQuestionType.PG_KOMPLEKS
+                letters.size == 1 -> ExamQuestionType.PG
+                else -> ExamQuestionType.ISIAN
+            }
+
+            val tfItems = if (resolvedType == ExamQuestionType.BENAR_SALAH) {
+                kunciSegment.split(",").mapNotNull { part ->
+                    val p = part.trim()
+                    if (p.isEmpty()) return@mapNotNull null
+                    val colonIdx = p.indexOf(':')
+                    val hint = if (colonIdx > 0) p.substring(0, colonIdx).trim() else ""
+                    val valStr = if (colonIdx > 0) p.substring(colonIdx + 1).trim() else p
+                    val isBenar = Regex("""(?i)\b(benar|true|b)\b""").containsMatchIn(valStr) &&
+                        !Regex("""(?i)\b(salah|false|s)\b""").containsMatchIn(valStr)
+                    hint to isBenar
+                }
+            } else {
+                emptyList()
+            }
+
+            ParsedAutoSolveReply(
+                type = resolvedType,
+                keyRaw = kunciSegment,
+                letters = letters,
+                trueFalseItems = tfItems,
+                essayText = kunciSegment.ifEmpty { clean }
+            )
+        } catch (_: Exception) {
+            ParsedAutoSolveReply(
+                type = ExamQuestionType.PG,
+                keyRaw = clean,
+                letters = emptyList(),
+                trueFalseItems = emptyList(),
+                essayText = clean
+            )
+        }
+    }
+
     /**
      * Parser anti-crash untuk balasan Gemini multi-bahasa (ID/EN).
      * Mendukung format [KUNCI] X, "The answer is C", "Jawabannya C", atau huruf kapital A-E berdiri sendiri.

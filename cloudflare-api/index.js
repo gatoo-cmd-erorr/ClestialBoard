@@ -357,7 +357,6 @@ async function handleGeminiScan(request, env) {
     return jsonResponse({ error: "GEMINI_API_KEY belum dikonfigurasi di server" }, 500);
   }
 
-  const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${env.GEMINI_API_KEY}`;
   const payload = {
     contents: [
       {
@@ -385,36 +384,50 @@ async function handleGeminiScan(request, env) {
     }
   };
 
-  let upstreamResponse;
-  try {
-    upstreamResponse = await fetch(geminiEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-  } catch (err) {
-    return jsonResponse({ error: `Gagal menghubungi Gemini API: ${err?.message || "Network error"}` }, 500);
+  const candidateModels = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
+  let lastErrorMsg = "Gemini API error";
+
+  for (const modelName of candidateModels) {
+    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${env.GEMINI_API_KEY}`;
+    let upstreamResponse;
+    try {
+      upstreamResponse = await fetch(geminiEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      lastErrorMsg = `Gagal menghubungi Gemini API: ${err?.message || "Network error"}`;
+      continue;
+    }
+
+    let geminiData;
+    try {
+      geminiData = await upstreamResponse.json();
+    } catch (e) {
+      lastErrorMsg = "Respons Gemini API tidak valid JSON";
+      continue;
+    }
+
+    if (!upstreamResponse.ok || geminiData?.error) {
+      lastErrorMsg = geminiData?.error?.message || `Gemini API error (HTTP ${upstreamResponse.status})`;
+      if (upstreamResponse.status === 429 || upstreamResponse.status >= 500 || /high demand|not found|no longer available/i.test(lastErrorMsg)) {
+        continue;
+      }
+      return jsonResponse({ error: lastErrorMsg }, 500);
+    }
+
+    const text = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      const finishReason = geminiData?.candidates?.[0]?.finishReason || "EMPTY";
+      lastErrorMsg = `Respons teks dari Gemini kosong (${finishReason})`;
+      continue;
+    }
+
+    return jsonResponse({ ok: true, text: text, model: modelName }, 200);
   }
 
-  let geminiData;
-  try {
-    geminiData = await upstreamResponse.json();
-  } catch (e) {
-    return jsonResponse({ error: "Respons Gemini API tidak valid JSON" }, 500);
-  }
-
-  if (!upstreamResponse.ok || geminiData?.error) {
-    const errMsg = geminiData?.error?.message || `Gemini API error (HTTP ${upstreamResponse.status})`;
-    return jsonResponse({ error: errMsg }, 500);
-  }
-
-  const text = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) {
-    const finishReason = geminiData?.candidates?.[0]?.finishReason || "EMPTY";
-    return jsonResponse({ error: `Respons teks dari Gemini kosong (${finishReason})` }, 500);
-  }
-
-  return jsonResponse({ ok: true, text: text }, 200);
+  return jsonResponse({ error: lastErrorMsg }, 500);
 }
 
 // --- JWT Helper (Web Crypto HMAC SHA-256) ---

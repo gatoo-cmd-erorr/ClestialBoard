@@ -87,7 +87,7 @@
             android:scaleType="fitCenter"
             android:src="@drawable/ic_kb_math" />
 
-        <!-- 5. 🎯 Auto Jawab Soal ABCD Langsung -->
+        <!-- 5. 🎯 Auto Jawab Soal ABCD Langsung (Dipindahkan ke Keyboard Panel) -->
         <ImageButton
             android:id="@+id/btnDockAutoAnswer"
             android:layout_width="44dp"
@@ -97,7 +97,8 @@
             android:contentDescription="Auto Jawab Soal ABCD"
             android:padding="10dp"
             android:scaleType="fitCenter"
-            android:src="@drawable/ic_dock_auto_answer" />
+            android:src="@drawable/ic_dock_auto_answer"
+            android:visibility="gone" />
 
         <!-- Pemisah tipis -->
         <View

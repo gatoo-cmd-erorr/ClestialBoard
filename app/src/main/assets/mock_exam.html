@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Pijar CBT Mock Exam</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: #F4F5F7;
+      color: #1F2937;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 16px;
+      background: #FFFFFF;
+      border-bottom: 1px solid #E5E7EB;
+      font-size: 13px;
+    }
+    .q-num { font-weight: 700; color: #111827; }
+    .timer { color: #D97706; font-weight: 600; }
+    .ragu { color: #4B5563; font-size: 12px; }
+    .content {
+      flex: 1;
+      padding: 16px;
+    }
+    .question-text {
+      font-size: 15px;
+      line-height: 1.5;
+      color: #111827;
+      margin-bottom: 16px;
+    }
+    .opt-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: #FFFFFF;
+      border: 1.5px solid #D1D5DB;
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      cursor: pointer;
+    }
+    .opt-card.selected {
+      border-color: #1D4ED8;
+      background: #EFF6FF;
+    }
+    .opt-circle {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1.5px solid #9CA3AF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: #374151;
+      flex-shrink: 0;
+    }
+    .opt-row-cb {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 4px;
+      font-size: 15px;
+    }
+    input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      accent-color: #1D4ED8;
+    }
+    input[type="radio"] {
+      width: 20px;
+      height: 20px;
+      accent-color: #1D4ED8;
+    }
+    table.bs-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: #FFFFFF;
+      border: 1px solid #D1D5DB;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    table.bs-table th, table.bs-table td {
+      border: 1px solid #E5E7EB;
+      padding: 12px 10px;
+      font-size: 14px;
+    }
+    table.bs-table th {
+      background: #F9FAFB;
+      font-weight: 700;
+      text-align: center;
+    }
+    table.bs-table th:first-child, table.bs-table td:first-child {
+      text-align: left;
+      width: 58%;
+    }
+    table.bs-table td { text-align: center; }
+    textarea.essay-box {
+      width: 100%;
+      min-height: 140px;
+      padding: 12px;
+      border: 1.5px solid #D1D5DB;
+      border-radius: 8px;
+      font-size: 14px;
+      background: #FFFFFF;
+      color: #111827;
+    }
+    .footer {
+      padding: 12px 16px 18px;
+      background: #FFFFFF;
+      border-top: 1px solid #E5E7EB;
+    }
+    .btn-submit {
+      width: 100%;
+      padding: 12px;
+      background: #1D4ED8;
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 700;
+      border: none;
+      border-radius: 8px;
+      margin-bottom: 10px;
+      display: none;
+    }
+    .nav-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .btn-nav {
+      flex: 1;
+      height: 40px;
+      border-radius: 8px;
+      border: 1px solid #D1D5DB;
+      background: #E5E7EB;
+      font-size: 16px;
+      font-weight: 700;
+      color: #374151;
+    }
+    .btn-next {
+      background: #1D4ED8;
+      border-color: #1D4ED8;
+      color: #FFFFFF;
+    }
+    .page-badge {
+      padding: 8px 16px;
+      border: 1px solid #D1D5DB;
+      border-radius: 8px;
+      background: #FFFFFF;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    #statusBanner {
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #059669;
+    }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <span class="q-num" id="qCounter">No. 1/4</span>
+    <span class="timer">00:09:31</span>
+    <span class="ragu">Ragu-ragu?</span>
+  </div>
+
+  <div class="content">
+    <!-- Soal 1: PG Biasa -->
+    <div class="slide" id="slide-0">
+      <div class="question-text">Dari Matahari, Planet Bumi ada di urutan.....</div>
+      <label class="opt-card"><input type="radio" name="q1" value="A" /><span class="opt-circle">A</span><span>3</span></label>
+      <label class="opt-card"><input type="radio" name="q1" value="B" /><span class="opt-circle">B</span><span>6</span></label>
+      <label class="opt-card"><input type="radio" name="q1" value="C" /><span class="opt-circle">C</span><span>8</span></label>
+    </div>
+
+    <!-- Soal 2: PG Kompleks -->
+    <div class="slide" id="slide-1" style="display:none;">
+      <div class="question-text">Yang termasuk Besaran pokok ...</div>
+      <label class="opt-row-cb"><input type="checkbox" name="q2" value="A" /><span>A. Panjang</span></label>
+      <label class="opt-row-cb"><input type="checkbox" name="q2" value="B" /><span>B. Kelajuan</span></label>
+      <label class="opt-row-cb"><input type="checkbox" name="q2" value="C" /><span>C. Suhu</span></label>
+    </div>
+
+    <!-- Soal 3: Benar / Salah -->
+    <div class="slide" id="slide-2" style="display:none;">
+      <div class="question-text">Benar atau salah</div>
+      <table class="bs-table">
+        <thead>
+          <tr>
+            <th>Pertanyaan</th>
+            <th>Benar</th>
+            <th>Salah</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>2 x 4 itu 8</td>
+            <td><input type="radio" name="bs1" value="Benar" aria-label="2 x 4 itu 8 Benar" /></td>
+            <td><input type="radio" name="bs1" value="Salah" aria-label="2 x 4 itu 8 Salah" /></td>
+          </tr>
+          <tr>
+            <td>Pancasila ada 7 sila</td>
+            <td><input type="radio" name="bs2" value="Benar" aria-label="Pancasila ada 7 sila Benar" /></td>
+            <td><input type="radio" name="bs2" value="Salah" aria-label="Pancasila ada 7 sila Salah" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Soal 4: Isian -->
+    <div class="slide" id="slide-3" style="display:none;">
+      <div class="question-text">Jelaskan singkat mengapa hasil 2^3 x 2^4 : 2^2 = 32!</div>
+      <textarea class="essay-box" id="essayInput" placeholder="Ketik jawaban di sini..."></textarea>
+    </div>
+
+    <div id="statusBanner"></div>
+  </div>
+
+  <div class="footer">
+    <button class="btn-submit" id="btnSubmit" onclick="submitExam()">Kumpulkan</button>
+    <div class="nav-row">
+      <button class="btn-nav" onclick="go(-1)">&lt;</button>
+      <span class="page-badge" id="pageNum">1</span>
+      <button class="btn-nav btn-next" id="btnNext" onclick="go(1)">&gt;</button>
+    </div>
+  </div>
+
+  <script>
+    let current = 0;
+    const total = 4;
+    function render() {
+      for (let i = 0; i < total; i++) {
+        document.getElementById('slide-' + i).style.display = (i === current) ? 'block' : 'none';
+      }
+      document.getElementById('qCounter').textContent = 'No. ' + (current + 1) + '/' + total;
+      document.getElementById('pageNum').textContent = String(current + 1);
+      document.getElementById('btnSubmit').style.display = (current === total - 1) ? 'block' : 'none';
+    }
+    function go(delta) {
+      current = Math.max(0, Math.min(total - 1, current + delta));
+      render();
+    }
+    function submitExam() {
+      document.getElementById('statusBanner').textContent = 'Ujian Mock Pijar berhasil dikumpulkan!';
+    }
+    render();
+  </script>
+</body>
+</html>

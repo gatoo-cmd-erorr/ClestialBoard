@@ -12,8 +12,10 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.View
@@ -25,7 +27,18 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.floating.ScreenOcrProcessor
 import com.clestial.keyboard.math.AiRouterClient
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 class AutoScannerService : AccessibilityService() {
@@ -43,6 +56,12 @@ class AutoScannerService : AccessibilityService() {
         var onStatusMessageListener: ((String) -> Unit)? = null
         var onProgressUpdateListener: ((Int, Int) -> Unit)? = null
 
+        const val ACTION_AUTO_SOLVE_UPDATE = "com.clestial.keyboard.ACTION_AUTO_SOLVE_UPDATE"
+        const val EXTRA_STATUS = "extra_status"
+        const val EXTRA_ANSWER_TEXT = "extra_answer_text"
+        const val EXTRA_IS_RUNNING = "extra_is_running"
+
+        private const val GEMINI_SCAN_URL = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
         private const val MAX_SCROLL_STEPS = 4
         private const val SCROLL_SETTLE_DELAY_MS = 450L
         private const val RESTORE_SCROLL_DELAY_MS = 320L
@@ -59,6 +78,15 @@ class AutoScannerService : AccessibilityService() {
     private var lastPinBypassMs: Long = 0L
     private var isScanningOrAnswering = false
     private var pendingClickRunnable: Runnable? = null
+    private var pendingLoopRunnable: Runnable? = null
+    private val loopExecutor = Executors.newSingleThreadExecutor()
+    private val loopHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     var isContinuousRunning: Boolean = false
         private set
@@ -292,6 +320,8 @@ class AutoScannerService : AccessibilityService() {
         stopGeneration()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
+        loopHttpClient.dispatcher.cancelAll()
+        loopExecutor.shutdownNow()
         if (instance === this) {
             instance = null
         }
@@ -378,11 +408,538 @@ class AutoScannerService : AccessibilityService() {
         triggerAutoAnswer { _, _ -> }
     }
 
+    fun startAutoSolveLoop() {
+        if (!::prefs.isInitialized) prefs = Prefs(this)
+        isContinuousRunning = true
+        isScanningOrAnswering = false
+        pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLoopRunnable = null
+        broadcastAutoSolveState(status = "Auto-Solving...", answerText = null, isRunning = true)
+        runAutoSolveLoopStep()
+    }
+
+    fun stopAutoSolveLoop() {
+        stopGeneration()
+        broadcastAutoSolveState(status = "Dihentikan", answerText = null, isRunning = false)
+    }
+
     fun stopGeneration() {
         isContinuousRunning = false
         isScanningOrAnswering = false
         pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingClickRunnable = null
+        pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingLoopRunnable = null
+    }
+
+    private fun broadcastAutoSolveState(status: String, answerText: String?, isRunning: Boolean) {
+        mainHandler.post {
+            val intent = Intent(ACTION_AUTO_SOLVE_UPDATE).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_STATUS, status)
+                putExtra(EXTRA_IS_RUNNING, isRunning)
+                if (answerText != null) {
+                    putExtra(EXTRA_ANSWER_TEXT, answerText)
+                }
+            }
+            sendBroadcast(intent)
+        }
+    }
+
+    private fun runAutoSolveLoopStep() {
+        if (!isContinuousRunning) return
+        val root = rootInActiveWindow
+        if (root == null) {
+            scheduleNextLoopStep(1500L)
+            return
+        }
+
+        val nodes = collectNodesDeep(root)
+        val screenText = nodes.joinToString("\n") { it.text }.trim()
+
+        if (findButtonByKeywords(nodes, listOf("selesai", "finish")) != null &&
+            findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut")) == null &&
+            screenText.length < 60
+        ) {
+            isContinuousRunning = false
+            broadcastAutoSolveState("Selesai!", null, false)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            captureFullScreenBitmap { bmp ->
+                if (!isContinuousRunning) {
+                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                    return@captureFullScreenBitmap
+                }
+                if (bmp != null) {
+                    solveLoopWithGeminiScan(bmp, screenText)
+                } else {
+                    solveLoopWithTextFallback(screenText)
+                }
+            }
+        } else {
+            solveLoopWithTextFallback(screenText)
+        }
+    }
+
+    private fun solveLoopWithGeminiScan(bitmap: Bitmap, screenTextFallback: String) {
+        loopExecutor.execute {
+            val b64 = try {
+                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = 1280)
+            } catch (_: Exception) {
+                ""
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+
+            if (b64.isBlank()) {
+                mainHandler.post { solveLoopWithTextFallback(screenTextFallback) }
+                return@execute
+            }
+
+            val payload = JSONObject().apply { put("image", b64) }.toString()
+            val reqBuilder = Request.Builder()
+                .url(GEMINI_SCAN_URL)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val jwt = prefs.licenseJwtToken.trim()
+            if (jwt.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $jwt")
+            }
+
+            loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    Log.e("AutoSolveLoop", "Scan gagal", e)
+                    mainHandler.post {
+                        if (screenTextFallback.length >= 5) {
+                            solveLoopWithTextFallback(screenTextFallback)
+                        } else {
+                            broadcastAutoSolveState("Gagal memindai, coba lagi", null, isContinuousRunning)
+                            scheduleNextLoopStep(1500L)
+                        }
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val body = response.use { it.body?.string().orEmpty() }
+                    val ok = response.isSuccessful
+                    mainHandler.post {
+                        if (!isContinuousRunning) return@post
+                        if (!ok || body.isBlank()) {
+                            solveLoopWithTextFallback(screenTextFallback)
+                            return@post
+                        }
+                        val extracted = try {
+                            val t = body.trim()
+                            if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                        } catch (_: Exception) {
+                            body.trim()
+                        }
+                        if (extracted.isBlank()) {
+                            solveLoopWithTextFallback(screenTextFallback)
+                        } else {
+                            handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    private fun solveLoopWithTextFallback(screenText: String) {
+        if (!isContinuousRunning) return
+        if (screenText.length < 5) {
+            scheduleNextLoopStep(1500L)
+            return
+        }
+        if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
+            val local = AbcdSolver.parseFromText(screenText)?.let { AbcdSolver.solveLocally(it) }
+            if (local != null && local.ok) {
+                val formatted = "[KUNCI] ${local.selectedOption ?: local.optionText} | ${local.explanation}"
+                handleLoopAiReply(formatted)
+            } else {
+                isContinuousRunning = false
+                broadcastAutoSolveState("API belum siap", null, false)
+            }
+            return
+        }
+        val prompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${screenText.take(1800)}"
+        AiRouterClient.askQuestion(prefs, prompt) { res ->
+            if (!isContinuousRunning) return@askQuestion
+            if (res.ok && res.text.isNotBlank()) {
+                handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(res.text))
+            } else {
+                broadcastAutoSolveState("Menunggu soal...", null, isContinuousRunning)
+                scheduleNextLoopStep(1500L)
+            }
+        }
+    }
+
+    private fun handleLoopAiReply(formattedReply: String) {
+        if (!isContinuousRunning) return
+        broadcastAutoSolveState("Auto-Solving...", formattedReply, true)
+
+        val root = rootInActiveWindow
+        if (root == null) {
+            scheduleNextLoopStep(1500L)
+            return
+        }
+        val nodes = collectNodesDeep(root)
+        val parsed = AiRouterClient.parseAutoSolveReply(formattedReply)
+
+        when (parsed.type) {
+            AiRouterClient.ExamQuestionType.ISIAN -> {
+                val editableNode = findEditableNode(root)
+                if (editableNode != null) {
+                    fillEditableNodeSafely(editableNode, parsed.essayText)
+                }
+                mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+            }
+
+            AiRouterClient.ExamQuestionType.BENAR_SALAH -> {
+                executeTrueFalseRowClicks(root, nodes, parsed.trueFalseItems, 0) {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                }
+            }
+
+            AiRouterClient.ExamQuestionType.PG_KOMPLEKS -> {
+                val letters = parsed.letters
+                if (letters.isNotEmpty()) {
+                    clickCheckBoxesSequentially(nodes, root, letters, 0) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    }
+                } else {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                }
+            }
+
+            AiRouterClient.ExamQuestionType.PG -> {
+                val editableNode = findEditableNode(root)
+                if (editableNode != null && !hasChoiceWidgets(root)) {
+                    fillEditableNodeSafely(editableNode, parsed.essayText)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    return
+                }
+                val singleLetter = parsed.letters.firstOrNull()
+                val targetNode = findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
+                if (targetNode != null) {
+                    clickNodeWithHumanization(targetNode) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                    }
+                } else {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 450L)
+                }
+            }
+        }
+    }
+
+    private fun clickCheckBoxesSequentially(
+        nodes: List<ScannedNode>,
+        root: AccessibilityNodeInfo,
+        letters: List<Char>,
+        index: Int,
+        onAllDone: () -> Unit
+    ) {
+        if (!isContinuousRunning || index >= letters.size) {
+            onAllDone()
+            return
+        }
+        val target = findCheckableOptionNode(root, nodes, letters[index])
+        if (target != null && !target.isChecked) {
+            clickNodeWithHumanization(target) {
+                mainHandler.postDelayed({
+                    clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
+                }, 260L)
+            }
+        } else {
+            clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
+        }
+    }
+
+    private fun findCheckableOptionNode(
+        root: AccessibilityNodeInfo,
+        nodes: List<ScannedNode>,
+        letter: Char
+    ): AccessibilityNodeInfo? {
+        val textMatch = findMatchingTargetNode(nodes, letter, "")?.node
+        if (textMatch != null) {
+            if (textMatch.isCheckable) return textMatch
+            // Cari saudara / anak checkable terdekat pada baris Y yang sama
+            val tRect = Rect()
+            textMatch.getBoundsInScreen(tRect)
+            val checkables = ArrayList<AccessibilityNodeInfo>()
+            collectCheckableNodes(root, checkables)
+            checkables.minByOrNull { cb ->
+                val cRect = Rect()
+                cb.getBoundsInScreen(cRect)
+                kotlin.math.abs(cRect.centerY() - tRect.centerY())
+            }?.let { best ->
+                val bRect = Rect()
+                best.getBoundsInScreen(bRect)
+                if (kotlin.math.abs(bRect.centerY() - tRect.centerY()) <= (tRect.height().coerceAtLeast(60))) {
+                    return best
+                }
+            }
+            return textMatch
+        }
+        val idx = letter.uppercaseChar() - 'A'
+        val checkables = ArrayList<AccessibilityNodeInfo>()
+        collectCheckableNodes(root, checkables)
+        return if (idx in checkables.indices) checkables[idx] else null
+    }
+
+    private fun collectCheckableNodes(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || node.packageName?.toString() == packageName) return
+        val cls = node.className?.toString().orEmpty()
+        if (node.isCheckable || cls.contains("CheckBox", ignoreCase = true)) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectCheckableNodes(node.getChild(i), out)
+        }
+    }
+
+    private fun executeTrueFalseRowClicks(
+        root: AccessibilityNodeInfo,
+        nodes: List<ScannedNode>,
+        items: List<Pair<String, Boolean>>,
+        index: Int,
+        onAllDone: () -> Unit
+    ) {
+        if (!isContinuousRunning || index >= items.size) {
+            onAllDone()
+            return
+        }
+        val (hint, isBenar) = items[index]
+        val allChoiceBtns = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        collectChoiceWidgetsWithBounds(root, allChoiceBtns)
+
+        // Cari baris pernyataan (berdasarkan teks hint jika bukan angka, atau baris radio button ke-index)
+        val matchedStatement = if (hint.isNotBlank() && !hint.all { it.isDigit() }) {
+            nodes.firstOrNull { it.text.contains(hint, ignoreCase = true) }
+        } else {
+            null
+        }
+
+        val targetButton: AccessibilityNodeInfo? = if (matchedStatement != null) {
+            val qRect = matchedStatement.bounds
+            val toleranceY = (qRect.height().coerceAtLeast(64))
+            val rowButtons = allChoiceBtns
+                .filter { (_, r) ->
+                    r.centerX() > qRect.left &&
+                        kotlin.math.abs(r.centerY() - qRect.centerY()) <= toleranceY
+                }
+                .sortedBy { it.second.left }
+            val btnIdx = if (isBenar) 0 else 1
+            rowButtons.getOrNull(btnIdx)?.first
+        } else {
+            // Kelompokkan radio button per baris Y dari atas ke bawah (2 tombol per baris: Benar, Salah)
+            val rows = groupChoiceRowsByY(allChoiceBtns)
+            val rowIdx = hint.toIntOrNull()?.minus(1)?.coerceAtLeast(0) ?: index
+            val row = rows.getOrNull(rowIdx)
+            val btnIdx = if (isBenar) 0 else 1
+            row?.getOrNull(btnIdx)?.first
+        }
+
+        if (targetButton != null && !targetButton.isChecked) {
+            clickNodeWithHumanization(targetButton) {
+                mainHandler.postDelayed({
+                    executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
+                }, 260L)
+            }
+        } else {
+            executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
+        }
+    }
+
+    private fun collectChoiceWidgetsWithBounds(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<Pair<AccessibilityNodeInfo, Rect>>
+    ) {
+        if (node == null || node.packageName?.toString() == packageName) return
+        val cls = node.className?.toString().orEmpty()
+        if (node.isCheckable ||
+            cls.contains("RadioButton", ignoreCase = true) ||
+            cls.contains("CheckBox", ignoreCase = true) ||
+            cls.contains("CheckedTextView", ignoreCase = true)
+        ) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) {
+                out.add(node to rect)
+            }
+        }
+        for (i in 0 until node.childCount) {
+            collectChoiceWidgetsWithBounds(node.getChild(i), out)
+        }
+    }
+
+    private fun groupChoiceRowsByY(
+        buttons: List<Pair<AccessibilityNodeInfo, Rect>>
+    ): List<List<Pair<AccessibilityNodeInfo, Rect>>> {
+        val sorted = buttons.sortedBy { it.second.centerY() }
+        val rows = ArrayList<MutableList<Pair<AccessibilityNodeInfo, Rect>>>()
+        for (item in sorted) {
+            val lastRow = rows.lastOrNull()
+            if (lastRow != null && kotlin.math.abs(lastRow.first().second.centerY() - item.second.centerY()) <= 45) {
+                lastRow.add(item)
+            } else {
+                rows.add(mutableListOf(item))
+            }
+        }
+        rows.forEach { row -> row.sortBy { it.second.left } }
+        return rows
+    }
+
+    private fun proceedToNextOrFinish() {
+        if (!isContinuousRunning) return
+        val root = rootInActiveWindow ?: run {
+            scheduleNextLoopStep(1500L)
+            return
+        }
+        val nodes = collectNodesDeep(root)
+
+        val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
+        val nextBtn = findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut", ">"))
+            ?: findSpatialBottomRightButton(root)
+
+        if (submitBtn != null) {
+            clickNodeWithHumanization(submitBtn) {
+                isContinuousRunning = false
+                broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
+            }
+            return
+        }
+
+        if (nextBtn != null) {
+            clickNodeWithHumanization(nextBtn) {
+                scheduleNextLoopStep(1500L)
+            }
+        } else {
+            isContinuousRunning = false
+            broadcastAutoSolveState("Selesai!", null, false)
+        }
+    }
+
+    private fun scheduleNextLoopStep(delayMs: Long) {
+        if (!isContinuousRunning) return
+        pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            pendingLoopRunnable = null
+            runAutoSolveLoopStep()
+        }
+        pendingLoopRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null || node.packageName?.toString() == packageName) return null
+        val cls = node.className?.toString().orEmpty()
+        if (node.isEditable || cls.contains("EditText", ignoreCase = true)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val found = findEditableNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun fillEditableNodeSafely(node: AccessibilityNodeInfo, answerText: String) {
+        val clean = answerText.trim()
+        if (clean.isEmpty()) return
+        try {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        } catch (_: Exception) {
+        }
+        var setOk = false
+        try {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clean)
+            }
+            setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        } catch (_: Exception) {
+            setOk = false
+        }
+        if (!setOk) {
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Jawaban Uraian", clean))
+                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun hasChoiceWidgets(root: AccessibilityNodeInfo): Boolean {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        collectChoiceWidgets(root, out)
+        return out.size >= 2
+    }
+
+    private fun collectChoiceWidgets(node: AccessibilityNodeInfo?, out: MutableList<AccessibilityNodeInfo>) {
+        if (node == null || node.packageName?.toString() == packageName) return
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("RadioButton", ignoreCase = true) ||
+            cls.contains("CheckBox", ignoreCase = true) ||
+            cls.contains("CheckedTextView", ignoreCase = true)
+        ) {
+            out.add(node)
+        }
+        for (i in 0 until node.childCount) {
+            collectChoiceWidgets(node.getChild(i), out)
+        }
+    }
+
+    private fun findMatchingTargetNodeWithFallback(
+        root: AccessibilityNodeInfo,
+        nodes: List<ScannedNode>,
+        targetChar: Char?,
+        targetOptionText: String
+    ): AccessibilityNodeInfo? {
+        findMatchingTargetNode(nodes, targetChar, targetOptionText)?.let { return it.node }
+        if (targetChar != null) {
+            val idx = targetChar.uppercaseChar() - 'A'
+            val widgets = ArrayList<AccessibilityNodeInfo>()
+            collectChoiceWidgets(root, widgets)
+            if (idx in widgets.indices) {
+                return widgets[idx]
+            }
+        }
+        return null
+    }
+
+    private fun findButtonByKeywords(nodes: List<ScannedNode>, keywords: List<String>): AccessibilityNodeInfo? {
+        return nodes.firstOrNull { sn ->
+            val lower = sn.text.trim().lowercase(Locale.ROOT)
+            keywords.any { kw -> lower == kw || lower.contains(kw) }
+        }?.node
+    }
+
+    private fun findSpatialBottomRightButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val dm = resources.displayMetrics
+        val minTop = (dm.heightPixels * 0.72f).toInt()
+        val minLeft = (dm.widthPixels * 0.55f).toInt()
+        val candidates = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        collectClickableNodes(root, candidates)
+        return candidates.firstOrNull { (_, r) ->
+            r.top >= minTop && r.left >= minLeft && r.width() > 20 && r.height() > 20
+        }?.first
+    }
+
+    private fun collectClickableNodes(
+        node: AccessibilityNodeInfo?,
+        out: MutableList<Pair<AccessibilityNodeInfo, Rect>>
+    ) {
+        if (node == null || node.packageName?.toString() == packageName) return
+        if (node.isClickable && node.isVisibleToUser) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            out.add(node to rect)
+        }
+        for (i in 0 until node.childCount) {
+            collectClickableNodes(node.getChild(i), out)
+        }
     }
 
     private fun checkAndAutoAnswerDebounced() {

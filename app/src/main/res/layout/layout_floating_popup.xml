@@ -144,7 +144,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Card 2: Auto Solve -->
+        <!-- Card 2: Auto Solve (Dipindahkan ke Keyboard Panel) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardMenuAutoSolve"
             android:layout_width="match_parent"
@@ -152,6 +152,7 @@
             android:layout_marginBottom="8dp"
             android:clickable="true"
             android:focusable="true"
+            android:visibility="gone"
             app:cardBackgroundColor="#1E1E24"
             app:cardCornerRadius="16dp"
             app:cardElevation="0dp"
