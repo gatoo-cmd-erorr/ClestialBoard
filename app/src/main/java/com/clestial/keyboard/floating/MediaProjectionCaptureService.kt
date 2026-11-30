@@ -35,6 +35,7 @@ class MediaProjectionCaptureService : Service() {
         const val EXTRA_CROP_Y = "crop_y"
         const val EXTRA_CROP_W = "crop_w"
         const val EXTRA_CROP_H = "crop_h"
+        const val EXTRA_FULLSCREEN_AI_CHAT = "fullscreen_ai_chat"
         private const val CHANNEL_ID = "clestial_capture_channel"
         private const val NOTIF_ID = 4901
     }
@@ -56,6 +57,7 @@ class MediaProjectionCaptureService : Service() {
         val cropY = intent?.getIntExtra(EXTRA_CROP_Y, 0) ?: 0
         val cropW = intent?.getIntExtra(EXTRA_CROP_W, 0) ?: 0
         val cropH = intent?.getIntExtra(EXTRA_CROP_H, 0) ?: 0
+        val fullscreenAiChat = intent?.getBooleanExtra(EXTRA_FULLSCREEN_AI_CHAT, false) ?: false
 
         if (resultCode != Activity.RESULT_OK || data == null) {
             Toast.makeText(applicationContext, "Izin tangkap layar tidak diberikan", Toast.LENGTH_SHORT).show()
@@ -120,12 +122,19 @@ class MediaProjectionCaptureService : Service() {
                     fullBitmap.copyPixelsFromBuffer(buffer)
                     image.close()
 
-                    val safeX = cropX.coerceIn(0, width - 1)
-                    val safeY = cropY.coerceIn(0, height - 1)
-                    val safeW = cropW.coerceAtMost(width - safeX).coerceAtLeast(1)
-                    val safeH = cropH.coerceAtMost(height - safeY).coerceAtLeast(1)
+                    if (fullscreenAiChat) {
+                        croppedBitmap = Bitmap.createBitmap(fullBitmap, 0, 0, width, height)
+                        if (croppedBitmap !== fullBitmap && !fullBitmap.isRecycled) {
+                            fullBitmap.recycle()
+                        }
+                    } else {
+                        val safeX = cropX.coerceIn(0, width - 1)
+                        val safeY = cropY.coerceIn(0, height - 1)
+                        val safeW = cropW.coerceAtMost(width - safeX).coerceAtLeast(1)
+                        val safeH = cropH.coerceAtMost(height - safeY).coerceAtLeast(1)
 
-                    croppedBitmap = Bitmap.createBitmap(fullBitmap, safeX, safeY, safeW, safeH)
+                        croppedBitmap = Bitmap.createBitmap(fullBitmap, safeX, safeY, safeW, safeH)
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -134,10 +143,18 @@ class MediaProjectionCaptureService : Service() {
             }
 
             if (croppedBitmap != null) {
-                ScreenOcrProcessor.processCroppedBitmap(applicationContext, croppedBitmap)
+                if (fullscreenAiChat) {
+                    FloatingMenuManager.showAiChatWithScanBitmap(applicationContext, croppedBitmap)
+                } else {
+                    ScreenOcrProcessor.processCroppedBitmap(applicationContext, croppedBitmap)
+                }
             } else {
                 Toast.makeText(applicationContext, "Gagal mengambil area layar", Toast.LENGTH_SHORT).show()
-                FloatingMenuManager.show(applicationContext)
+                if (fullscreenAiChat) {
+                    FloatingMenuManager.openAiChat(applicationContext)
+                } else {
+                    FloatingMenuManager.show(applicationContext)
+                }
             }
             finishService()
         }, 300)

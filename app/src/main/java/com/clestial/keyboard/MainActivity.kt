@@ -171,7 +171,8 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, MathModulesActivity::class.java))
         }
         cardFloating.setOnClickListener {
-            if (!FloatingMenuManager.canDrawOverlays(this)) {
+            val appCtx = applicationContext
+            if (!FloatingMenuManager.canDrawOverlays(appCtx)) {
                 Toast.makeText(this, R.string.floating_overlay_permission_desc, Toast.LENGTH_LONG).show()
                 FloatingMenuManager.requestOverlayPermission(this)
                 return@setOnClickListener
@@ -180,10 +181,10 @@ class MainActivity : AppCompatActivity() {
             prefs.floatingEnabled = next
             switchFloating.isChecked = next
             if (next) {
-                FloatingMenuManager.start(this)
-                Toast.makeText(this, "Menu Melayang aktif! Ketuk 2x tombol mengambang untuk membuka.", Toast.LENGTH_SHORT).show()
+                FloatingMenuManager.start(appCtx)
+                Toast.makeText(this, "Menu Melayang aktif! Gunakan tombol volume untuk tampil/sembunyikan.", Toast.LENGTH_SHORT).show()
             } else {
-                FloatingMenuManager.stop(this)
+                FloatingMenuManager.stop(appCtx)
                 Toast.makeText(this, "Menu Melayang dinonaktifkan.", Toast.LENGTH_SHORT).show()
             }
             refreshFloatingCard()
@@ -301,11 +302,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshFloatingCard() {
-        val canDraw = FloatingMenuManager.canDrawOverlays(this)
+        val appCtx = applicationContext
+        val canDraw = FloatingMenuManager.canDrawOverlays(appCtx)
         val active = canDraw && prefs.floatingEnabled
         switchFloating.isChecked = active
         if (active) {
-            FloatingMenuManager.start(this)
+            FloatingMenuManager.start(appCtx)
         }
         val tvStatus = findViewById<TextView>(R.id.tvFloatingCardStatus) ?: return
         if (!canDraw) {

@@ -14,10 +14,13 @@ import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.text.InputType
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import android.widget.LinearLayout
 import androidx.core.view.WindowCompat
 import kotlin.math.abs
 
@@ -76,10 +79,21 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
     private var trackedEnd = -1
 
     override fun onCreateInputView(): View {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val aiPanel = LayoutInflater.from(this).inflate(R.layout.layout_keyboard_ai_panel, container, false)
         val view = ClestialKeyboardView(this)
         view.listener = this
+        view.attachAiScanPanel(aiPanel)
         keyboardView = view
-        return view
+        container.addView(aiPanel)
+        container.addView(view)
+        return container
     }
 
     /** Jangan pakai mode layar penuh di landscape, supaya aplikasi di belakangnya tetap terlihat. */

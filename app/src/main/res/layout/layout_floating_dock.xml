@@ -51,6 +51,18 @@
             android:scaleType="fitCenter"
             android:src="@drawable/ic_kb_ai" />
 
+        <!-- 2b. 📷 Scan Layar -> AI Web (Gemini) -->
+        <ImageButton
+            android:id="@+id/btnDockScanChat"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginTop="4dp"
+            android:background="@android:color/transparent"
+            android:contentDescription="Scan Layar ke AI Web"
+            android:padding="10dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_kb_mode_image" />
+
         <!-- 3. 🌐 Google Web Melayang -->
         <ImageButton
             android:id="@+id/btnDockWeb"

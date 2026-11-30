@@ -27,12 +27,15 @@ import android.text.TextPaint
 import android.text.TextUtils
 import android.util.SparseArray
 import android.util.SparseBooleanArray
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.clestial.keyboard.autoanswer.AbcdSolver
+import com.clestial.keyboard.autoanswer.AutoScannerService
 import com.clestial.keyboard.math.AiRouterClient
 import com.clestial.keyboard.math.FieldType
 import com.clestial.keyboard.math.FormulaCards
@@ -43,6 +46,18 @@ import com.clestial.keyboard.math.OfflineMathAssistant
 import com.clestial.keyboard.math.ScientificCalculator
 import com.clestial.keyboard.math.SolveResult
 import com.clestial.keyboard.floating.FloatingMenuManager
+import com.clestial.keyboard.floating.ScreenOcrProcessor
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -351,6 +366,20 @@ class ClestialKeyboardView(context: Context) : View(context) {
     private var aiTarget = -1
     private var aiInputDownX = 0f
     private var aiInputStartScroll = 0f
+
+    // Panel AI Scan & Riwayat Undo di atas keyboard (alat ke-9 di bilah Tools).
+    private val aiScanHistory = ArrayList<String>()
+    private var kbAiPanelRoot: View? = null
+    private var tvKbAiStatus: TextView? = null
+    private var tvKbAiResult: TextView? = null
+    private val kbScanExecutor = Executors.newSingleThreadExecutor()
+    private val kbScanHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     // Panel Modul Matematika SMP Kelas 9 (11 Modul Eksak dalam keyboard).
     private var mathOpen = false
@@ -792,6 +821,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         5 -> R.drawable.ic_kb_java
         6 -> R.drawable.ic_kb_ai
         7 -> R.drawable.ic_kb_math
+        8 -> R.drawable.ic_kb_mode_image
         else -> null
     }
 
@@ -817,6 +847,191 @@ class ClestialKeyboardView(context: Context) : View(context) {
             5 -> openJava()
             6 -> openAi()
             7 -> openMath()
+            8 -> onToolbarScanAiClicked()
+        }
+    }
+
+    fun attachAiScanPanel(panelRoot: View) {
+        kbAiPanelRoot = panelRoot
+        tvKbAiStatus = panelRoot.findViewById(R.id.tvKbAiStatus)
+        tvKbAiResult = panelRoot.findViewById(R.id.tvKbAiResult)
+
+        // Tombol X: hanya menyembunyikan panel tanpa menghapus history
+        panelRoot.findViewById<View>(R.id.btnKbAiClose)?.setOnClickListener {
+            kbAiPanelRoot?.visibility = View.GONE
+        }
+
+        // Tombol Undo: hapus hasil terakhir dan tampilkan hasil sebelumnya
+        panelRoot.findViewById<View>(R.id.btnKbAiUndo)?.setOnClickListener {
+            if (aiScanHistory.isNotEmpty()) {
+                aiScanHistory.removeAt(aiScanHistory.lastIndex)
+            }
+            val prev = aiScanHistory.lastOrNull()
+            if (prev != null) {
+                tvKbAiStatus?.visibility = View.INVISIBLE
+                tvKbAiResult?.text = prev
+            } else {
+                tvKbAiStatus?.visibility = View.INVISIBLE
+                tvKbAiResult?.text = "Riwayat kosong. Ketuk Scan AI untuk memindai layar."
+            }
+        }
+
+        // Tombol SALIN
+        panelRoot.findViewById<View>(R.id.btnKbAiCopy)?.setOnClickListener {
+            val text = tvKbAiResult?.text?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() && !text.startsWith("Riwayat kosong") && !text.startsWith("Ketuk Scan AI")) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Jawaban Scan AI", text))
+                Toast.makeText(context, "Jawaban disalin!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "Belum ada jawaban untuk disalin", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // Tombol KLIK JAWABAN
+        panelRoot.findViewById<View>(R.id.btnKbAiClickAnswer)?.setOnClickListener {
+            val service = AutoScannerService.instance
+            if (service != null) {
+                service.triggerAutoAnswer(fromAutoEvent = false) { _, msg ->
+                    mainHandler.post {
+                        if (msg.isNotEmpty()) {
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            } else {
+                Toast.makeText(context, "Aktifkan Aksesibilitas Clestial untuk Auto-Klik", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun onToolbarScanAiClicked() {
+        val root = kbAiPanelRoot ?: return
+        root.visibility = View.VISIBLE
+
+        // Jika sudah ada hasil di history, langsung tampilkan hasil TERAKHIR tanpa tembak API ulang
+        if (aiScanHistory.isNotEmpty()) {
+            tvKbAiStatus?.visibility = View.INVISIBLE
+            tvKbAiResult?.text = aiScanHistory.last()
+            return
+        }
+
+        tvKbAiStatus?.apply {
+            text = "Memindai..."
+            visibility = View.VISIBLE
+        }
+        tvKbAiResult?.text = "Mengambil tangkapan layar..."
+
+        val service = AutoScannerService.instance
+        if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            tvKbAiStatus?.visibility = View.INVISIBLE
+            tvKbAiResult?.text = "Aktifkan Aksesibilitas Clestial (Android 11+) untuk Scan Layar."
+            return
+        }
+
+        service.captureFullScreenBitmap { bitmap ->
+            if (bitmap == null) {
+                mainHandler.post {
+                    tvKbAiStatus?.visibility = View.INVISIBLE
+                    tvKbAiResult?.text = "Gagal memindai, coba lagi"
+                    Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
+                }
+                return@captureFullScreenBitmap
+            }
+
+            kbScanExecutor.execute {
+                val base64Jpeg = try {
+                    ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = 1280)
+                } catch (_: Exception) {
+                    ""
+                } finally {
+                    if (!bitmap.isRecycled) bitmap.recycle()
+                }
+
+                if (base64Jpeg.isBlank()) {
+                    mainHandler.post {
+                        tvKbAiStatus?.visibility = View.INVISIBLE
+                        tvKbAiResult?.text = "Gagal memindai, coba lagi"
+                        Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
+                    }
+                    return@execute
+                }
+
+                val jsonPayload = JSONObject().apply {
+                    put("image", base64Jpeg)
+                }.toString()
+                val reqBuilder = Request.Builder()
+                    .url("https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan")
+                    .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+
+                val jwt = prefs.licenseJwtToken.trim()
+                if (jwt.isNotEmpty()) {
+                    reqBuilder.header("Authorization", "Bearer $jwt")
+                }
+
+                kbScanHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        Log.e("KeyboardAiScan", "Gagal memindai, coba lagi", e)
+                        mainHandler.post {
+                            tvKbAiStatus?.visibility = View.INVISIBLE
+                            tvKbAiResult?.text = "Gagal memindai, coba lagi"
+                            Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val rawBody = response.use { res -> res.body?.string().orEmpty() }
+                        val ok = response.isSuccessful
+                        if (!ok) {
+                            Log.e("KeyboardAiScan", "Gagal memindai HTTP ${response.code}: ${rawBody.take(250)}")
+                            mainHandler.post {
+                                tvKbAiStatus?.visibility = View.INVISIBLE
+                                tvKbAiResult?.text = "Gagal memindai, coba lagi"
+                                Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
+                            }
+                            return
+                        }
+
+                        val rawText = try {
+                            val trimmed = rawBody.trim()
+                            if (trimmed.startsWith("{")) {
+                                val obj = JSONObject(trimmed)
+                                obj.optString("text", "").trim().ifEmpty {
+                                    obj.optJSONArray("candidates")
+                                        ?.optJSONObject(0)
+                                        ?.optJSONObject("content")
+                                        ?.optJSONArray("parts")
+                                        ?.optJSONObject(0)
+                                        ?.optString("text", "")
+                                        ?.trim()
+                                        .orEmpty()
+                                }
+                            } else {
+                                trimmed
+                            }
+                        } catch (_: Exception) {
+                            rawBody.trim()
+                        }
+
+                        val formatted = if (rawText.isNotBlank()) {
+                            AiRouterClient.formatGeminiScanOutput(rawText)
+                        } else {
+                            ""
+                        }
+
+                        mainHandler.post {
+                            tvKbAiStatus?.visibility = View.INVISIBLE
+                            if (formatted.isNotBlank()) {
+                                aiScanHistory.add(formatted)
+                                tvKbAiResult?.text = formatted
+                            } else {
+                                tvKbAiResult?.text = "Gagal memindai, coba lagi"
+                                Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                })
+            }
         }
     }
 
@@ -4917,10 +5132,10 @@ class ClestialKeyboardView(context: Context) : View(context) {
         strokePaint.strokeWidth = dp(1f)
         canvas.drawRoundRect(c.display, radius, radius, strokePaint)
 
-        val padH = dp(10f)
+        val padH = dp(16f)
         val innerW = (c.display.width() - 2 * padH).coerceAtLeast(10f)
-        val prevAlign = headerPaint.textAlign
-        headerPaint.textAlign = Paint.Align.RIGHT
+        val prevAlign = clipTextPaint.textAlign
+        clipTextPaint.textAlign = Paint.Align.RIGHT
 
         // Baris atas layar: ekspresi yang diketik
         clipTextPaint.textSize = dp(13f)
@@ -4946,7 +5161,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         val botBase = c.display.top + c.display.height() * 0.75f - (clipTextPaint.ascent() + clipTextPaint.descent()) / 2f
         canvas.drawText(shownBottom, c.display.right - padH, botBase, clipTextPaint)
         clipTextPaint.alpha = 255
-        headerPaint.textAlign = prevAlign
+        clipTextPaint.textAlign = prevAlign
 
         // Grid tombol kalkulator
         c.keys.forEachIndexed { idx, (key, rect) ->
@@ -6340,8 +6555,8 @@ class ClestialKeyboardView(context: Context) : View(context) {
         const val RV_T_INSERT = 4
         const val RV_T_BODY = 5
 
-        // Jumlah slot alat yang aktif di bilah Tools keyboard (0..7).
-        const val TOOLS_PLACEHOLDER_COUNT = 8
+        // Jumlah slot alat yang aktif di bilah Tools keyboard (0..8).
+        const val TOOLS_PLACEHOLDER_COUNT = 9
 
         // Kolom saran: tiga kotak. Urutan kotak kiri, tengah, kanan memakai saran ke-2, ke-1, ke-3.
         const val SUGGESTION_COUNT = 3

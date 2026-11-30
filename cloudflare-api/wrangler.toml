@@ -1,0 +1,7 @@
+name = "celestial-api"
+main = "index.js"
+compatibility_date = "2024-03-01"
+
+[[kv_namespaces]]
+binding = "LICENSE_KV"
+id = "7dacc98671604abbb0ce697a7e41c10f"

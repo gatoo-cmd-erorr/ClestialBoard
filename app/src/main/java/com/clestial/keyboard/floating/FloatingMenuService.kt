@@ -1,16 +1,27 @@
 package com.clestial.keyboard.floating
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
+import androidx.core.app.NotificationCompat
 import com.clestial.keyboard.Prefs
+import com.clestial.keyboard.R
 
 class FloatingMenuService : Service(), OverlayWindowHost {
+
+    companion object {
+        private const val CHANNEL_ID = "clestial_floating_overlay_channel"
+        private const val NOTIF_ID = 4902
+    }
 
     private lateinit var windowManager: WindowManager
     private var controller: FloatingOverlayController? = null
@@ -22,17 +33,19 @@ class FloatingMenuService : Service(), OverlayWindowHost {
 
     override fun onCreate() {
         super.onCreate()
+        ensureForeground()
         if (OverlayAccessibilityService.isRunning) {
             stopSelf()
             return
         }
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = applicationContext.getSystemService(WINDOW_SERVICE) as WindowManager
         controller = FloatingOverlayController(this).apply {
             initAllViews()
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
         if (OverlayAccessibilityService.isRunning) {
             stopSelf()
             return START_NOT_STICKY
@@ -75,8 +88,7 @@ class FloatingMenuService : Service(), OverlayWindowHost {
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             this.gravity = gravity
@@ -89,7 +101,33 @@ class FloatingMenuService : Service(), OverlayWindowHost {
         if (!::windowManager.isInitialized) return
         try {
             windowManager.addView(view, params)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("OverlayService", "Gagal menambahkan view overlay", e)
+        }
+    }
+
+    private fun ensureForeground() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Asisten Melayang Clestial",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+        }
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("ClestialKeyboard")
+            .setContentText("Asisten melayang aktif")
+            .setSmallIcon(R.drawable.ic_kb_ai)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notification)
         }
     }
 

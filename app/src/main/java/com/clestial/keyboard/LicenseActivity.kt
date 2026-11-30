@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatButton
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.clestial.keyboard.floating.FloatingMenuManager
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -180,6 +181,10 @@ class LicenseActivity : AppCompatActivity() {
         val intent = Intent(this, MainActivity::class.java)
         startActivity(intent)
         finish()
+        val appCtx = applicationContext
+        if (Prefs(appCtx).floatingEnabled && FloatingMenuManager.canDrawOverlays(appCtx)) {
+            FloatingMenuManager.start(appCtx)
+        }
     }
 
     private fun getEncryptedPrefs(): SharedPreferences {

@@ -944,6 +944,13 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
     }
 
     /**
+     * Tangkap layar penuh senyap (Android 11+) tanpa dialog "Bagikan layar" untuk dikirim ke AI Chat.
+     */
+    fun captureFullScreenBitmap(onResult: (Bitmap?) -> Unit) {
+        captureSoftScreenBitmap(onResult)
+    }
+
+    /**
      * Tangkap layar senyap (Android 11+) tanpa dialog "Bagikan layar".
      */
     fun captureRegionSilent(cropX: Int, cropY: Int, cropW: Int, cropH: Int, onFallback: () -> Unit) {
@@ -963,6 +970,28 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         cropH: Int,
         onResult: (Bitmap?) -> Unit
     ) {
+        captureSoftScreenBitmap { softBitmap ->
+            if (softBitmap == null) {
+                onResult(null)
+                return@captureSoftScreenBitmap
+            }
+            try {
+                val safeX = cropX.coerceIn(0, softBitmap.width - 1)
+                val safeY = cropY.coerceIn(0, softBitmap.height - 1)
+                val safeW = cropW.coerceAtMost(softBitmap.width - safeX).coerceAtLeast(1)
+                val safeH = cropH.coerceAtMost(softBitmap.height - safeY).coerceAtLeast(1)
+                val cropped = Bitmap.createBitmap(softBitmap, safeX, safeY, safeW, safeH)
+                softBitmap.recycle()
+                onResult(cropped)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                if (!softBitmap.isRecycled) softBitmap.recycle()
+                onResult(null)
+            }
+        }
+    }
+
+    private fun captureSoftScreenBitmap(onResult: (Bitmap?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             onResult(null)
             return
@@ -983,13 +1012,7 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
                                 if (hwBitmap != null) {
                                     val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                     hwBitmap.recycle()
-                                    val safeX = cropX.coerceIn(0, softBitmap.width - 1)
-                                    val safeY = cropY.coerceIn(0, softBitmap.height - 1)
-                                    val safeW = cropW.coerceAtMost(softBitmap.width - safeX).coerceAtLeast(1)
-                                    val safeH = cropH.coerceAtMost(softBitmap.height - safeY).coerceAtLeast(1)
-                                    val cropped = Bitmap.createBitmap(softBitmap, safeX, safeY, safeW, safeH)
-                                    softBitmap.recycle()
-                                    onResult(cropped)
+                                    onResult(softBitmap)
                                 } else {
                                     onResult(null)
                                 }

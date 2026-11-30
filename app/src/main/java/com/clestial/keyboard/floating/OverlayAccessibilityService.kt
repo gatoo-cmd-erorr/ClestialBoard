@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
@@ -63,8 +64,7 @@ class OverlayAccessibilityService : AccessibilityService(), OverlayWindowHost {
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             this.gravity = gravity
@@ -77,7 +77,8 @@ class OverlayAccessibilityService : AccessibilityService(), OverlayWindowHost {
         if (!::windowManager.isInitialized) return
         try {
             windowManager.addView(view, params)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("OverlayService", "Gagal menambahkan view overlay", e)
         }
     }
 

@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/aiChatRoot"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_floating_popup"
+    android:elevation="12dp"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <!-- Header: aksen titik + AI WEB + status kecil + Close (X) -->
+    <LinearLayout
+        android:id="@+id/aiChatHeader"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <View
+            android:layout_width="6dp"
+            android:layout_height="6dp"
+            android:layout_marginEnd="7dp"
+            android:background="@color/inv" />
+
+        <TextView
+            android:id="@+id/tvAiChatTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="AI WEB"
+            android:textColor="#F8FAFC"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvAiChatStatus"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="sans-serif"
+            android:maxLines="1"
+            android:text="siap"
+            android:textColor="@color/muted"
+            android:textSize="11sp" />
+
+        <ImageButton
+            android:id="@+id/btnAiChatClose"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="@drawable/bg_floating_pill"
+            android:contentDescription="Tutup AI Web"
+            android:padding="7dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_kb_close" />
+    </LinearLayout>
+
+    <!-- Tab Bar: GEMINI (aksen ungu), GROK (gelap), ikon Trash -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnTabGemini"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_floating_pill_on"
+            android:fontFamily="sans-serif-medium"
+            android:minHeight="0dp"
+            android:minWidth="0dp"
+            android:stateListAnimator="@null"
+            android:text="GEMINI"
+            android:textAllCaps="true"
+            android:textColor="#FFFFFF"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnTabGrok"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_floating_pill"
+            android:fontFamily="sans-serif-medium"
+            android:minHeight="0dp"
+            android:minWidth="0dp"
+            android:stateListAnimator="@null"
+            android:text="GROK"
+            android:textAllCaps="true"
+            android:textColor="@color/muted"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/btnAiChatTrash"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_floating_pill"
+            android:contentDescription="Bersihkan riwayat chat"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_kb_trash"
+            android:tint="@color/inv"
+            app:tint="@color/inv" />
+    </LinearLayout>
+
+    <!-- Chat Area: LinearLayout di dalam ScrollView -->
+    <ScrollView
+        android:id="@+id/svAiChat"
+        android:layout_width="match_parent"
+        android:layout_height="235dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_floating_card"
+        android:fillViewport="true"
+        android:padding="10dp"
+        android:scrollbars="vertical">
+
+        <LinearLayout
+            android:id="@+id/llAiChatMessages"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+    </ScrollView>
+
+    <!-- Indikator Memproses -->
+    <LinearLayout
+        android:id="@+id/llAiChatProcessing"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/inv" />
+
+        <TextView
+            android:id="@+id/tvAiChatProcessing"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:fontFamily="sans-serif-medium"
+            android:text="Memproses..."
+            android:textColor="@color/inv"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Bottom Bar: Scan cepat, EditText bg_floating_input, tombol Send bg_floating_btn -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageButton
+            android:id="@+id/btnAiChatScan"
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_floating_pill"
+            android:contentDescription="Scan Layar"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_kb_mode_image"
+            android:tint="@color/inv"
+            app:tint="@color/inv" />
+
+        <EditText
+            android:id="@+id/etAiChatInput"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:background="@drawable/bg_floating_input"
+            android:fontFamily="sans-serif"
+            android:hint="ketik pesan..."
+            android:imeOptions="actionSend"
+            android:inputType="textMultiLine"
+            android:maxLines="3"
+            android:minHeight="38dp"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="8dp"
+            android:textColor="#F8FAFC"
+            android:textColorHint="#94A3B8"
+            android:textSize="12.5sp" />
+
+        <ImageButton
+            android:id="@+id/btnAiChatSend"
+            android:layout_width="40dp"
+            android:layout_height="38dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_floating_btn"
+            android:contentDescription="Kirim pesan"
+            android:padding="9dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_kb_send"
+            android:tint="#FFFFFF"
+            app:tint="#FFFFFF" />
+    </LinearLayout>
+
+</LinearLayout>

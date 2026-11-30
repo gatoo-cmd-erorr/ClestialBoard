@@ -2,9 +2,11 @@ package com.clestial.keyboard.floating
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import com.clestial.keyboard.Prefs
 
 object FloatingMenuManager {
@@ -22,8 +24,20 @@ object FloatingMenuManager {
     const val ACTION_SEARCH_GOOGLE = "com.clestial.keyboard.floating.ACTION_SEARCH_GOOGLE"
     const val ACTION_SHOW_AUTO_ANSWER = "com.clestial.keyboard.floating.ACTION_SHOW_AUTO_ANSWER"
     const val ACTION_SHOW_AI_RESULT = "com.clestial.keyboard.floating.ACTION_SHOW_AI_RESULT"
+    const val ACTION_OPEN_AI_CHAT = "com.clestial.keyboard.floating.ACTION_OPEN_AI_CHAT"
+    const val ACTION_TRIGGER_SCAN_TO_CHAT = "com.clestial.keyboard.floating.ACTION_TRIGGER_SCAN_TO_CHAT"
+    const val ACTION_AI_CHAT_SCAN_BITMAP = "com.clestial.keyboard.floating.ACTION_AI_CHAT_SCAN_BITMAP"
     const val EXTRA_QUERY = "extra_query"
     const val EXTRA_SOLUTION = "extra_solution"
+
+    @Volatile
+    private var pendingScanBitmap: Bitmap? = null
+
+    fun consumePendingScanBitmap(): Bitmap? {
+        val bmp = pendingScanBitmap
+        pendingScanBitmap = null
+        return bmp
+    }
 
     fun canDrawOverlays(context: Context): Boolean {
         if (OverlayAccessibilityService.isRunning) return true
@@ -57,7 +71,7 @@ object FloatingMenuManager {
             return
         }
         val intent = Intent(context, FloatingMenuService::class.java)
-        context.startService(intent)
+        ContextCompat.startForegroundService(context, intent)
     }
 
     fun stop(context: Context) {
@@ -92,6 +106,15 @@ object FloatingMenuManager {
         dispatchAction(context, ACTION_SHOW_AI_RESULT, query = questionText, solution = answerText)
     }
 
+    fun openAiChat(context: Context) {
+        dispatchAction(context, ACTION_OPEN_AI_CHAT)
+    }
+
+    fun showAiChatWithScanBitmap(context: Context, bitmap: Bitmap) {
+        pendingScanBitmap = bitmap
+        dispatchAction(context, ACTION_AI_CHAT_SCAN_BITMAP)
+    }
+
     fun toggle(context: Context) {
         dispatchAction(context, ACTION_TOGGLE_MENU)
     }
@@ -117,6 +140,6 @@ object FloatingMenuManager {
                 putExtra(EXTRA_SOLUTION, solution)
             }
         }
-        context.startService(intent)
+        ContextCompat.startForegroundService(context, intent)
     }
 }

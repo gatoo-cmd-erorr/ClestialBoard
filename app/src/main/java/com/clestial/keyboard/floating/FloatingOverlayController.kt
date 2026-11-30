@@ -7,14 +7,17 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.animation.Animator
 import android.animation.ArgbEvaluator
 import android.animation.ObjectAnimator
@@ -22,7 +25,6 @@ import android.animation.ValueAnimator
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.GradientDrawable
 import android.view.ContextThemeWrapper
-import android.view.GestureDetector
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -130,15 +132,45 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     private var activeMathEditText: EditText? = null
     private var calcExprEditText: EditText? = null
 
-    // Stealth Mode: double-tap untuk sembunyikan/munculkan UI
-    private var isStealthMode = false
-    private val doubleTapDetector by lazy {
-        GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDoubleTap(e: MotionEvent): Boolean {
-                toggleStealthMode()
-                return true
+    // 6. AI Web Chat Overlay (Scan Layar -> Gemini Vision)
+    private val aiChatController: AiChatOverlayController by lazy {
+        AiChatOverlayController(
+            host = host,
+            onClosed = {
+                if (!isDockShowing && !isPopupShowing && !isBoxShowing && !isActivationShowing) {
+                    showBubble()
+                }
+            },
+            onRequestMediaProjectionScan = {
+                launchFullScreenMediaProjection()
             }
-        })
+        )
+    }
+
+    // Hide/Show Bubble Transparan via Tombol Volume (STREAM_MUSIC)
+    private val audioManager by lazy {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    private var isBubbleSuppressedByVolume = false
+    private var lastObservedMusicVolume = -1
+    private var isVolumeObserverRegistered = false
+
+    private val volumeObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val isVolumeUri = uri?.toString()?.contains("volume", ignoreCase = true) == true
+            if (!isVolumeUri && currentVolume == lastObservedMusicVolume) return
+            lastObservedMusicVolume = currentVolume
+            if (currentVolume == 0) {
+                isBubbleSuppressedByVolume = false
+                if (!isDockShowing && !isPopupShowing && !isBoxShowing && !isActivationShowing && !aiChatController.isShowing) {
+                    showBubble()
+                }
+            } else {
+                isBubbleSuppressedByVolume = true
+                hideBubble()
+            }
+        }
     }
 
     fun initAllViews() {
@@ -147,35 +179,57 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         createSelectionBoxView()
         createPopupView()
         createActivationOverlayView()
+        registerVolumeObserver()
     }
 
-    private fun toggleStealthMode() {
-        if (isStealthMode) {
-            // Keluar dari stealth: munculkan kembali UI dengan animasi fade-in
-            isStealthMode = false
-            bubbleView?.let { v ->
-                v.alpha = 0f
-                v.scaleX = 0.5f
-                v.scaleY = 0.5f
-                val targetAlpha = (prefs.floatingOpacity / 100f).coerceIn(0.12f, 1.0f)
-                ObjectAnimator.ofFloat(v, "alpha", 0f, targetAlpha).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleX", 0.5f, 1f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleY", 0.5f, 1f).setDuration(250).start()
-            }
-            showDock()
-        } else {
-            // Masuk stealth: sembunyikan semua UI, perkecil bubble jadi 16% transparan
-            isStealthMode = true
-            cancelAutoSolveOverlay(returnToMenu = false)
-            hideDock()
-            hidePopup()
-            hideSelectionBox()
-            bubbleView?.let { v ->
-                ObjectAnimator.ofFloat(v, "alpha", v.alpha, 0.16f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleX", 1f, 0.5f).setDuration(250).start()
-                ObjectAnimator.ofFloat(v, "scaleY", 1f, 0.5f).setDuration(250).start()
-            }
+    private fun registerVolumeObserver() {
+        if (isVolumeObserverRegistered) return
+        try {
+            lastObservedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            context.contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+            isVolumeObserverRegistered = true
+        } catch (_: Exception) {
         }
+    }
+
+    private fun unregisterVolumeObserver() {
+        if (!isVolumeObserverRegistered) return
+        try {
+            context.contentResolver.unregisterContentObserver(volumeObserver)
+        } catch (_: Exception) {
+        } finally {
+            isVolumeObserverRegistered = false
+        }
+    }
+
+    private fun launchFullScreenMediaProjection() {
+        val captureIntent = Intent(context, ScreenCaptureActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+            putExtra(ScreenCaptureActivity.EXTRA_FULLSCREEN_AI_CHAT, true)
+        }
+        context.startActivity(captureIntent)
+    }
+
+    private fun openAiChatAndScanScreen() {
+        cancelAutoSolveOverlay(returnToMenu = false)
+        hidePopupInternal(restoreBubble = false)
+        hideDock()
+        hideSelectionBox()
+        hideBubble()
+        aiChatController.scanScreenToChat()
+    }
+
+    private fun openAiChatOnly() {
+        cancelAutoSolveOverlay(returnToMenu = false)
+        hidePopupInternal(restoreBubble = false)
+        hideDock()
+        hideSelectionBox()
+        hideBubble()
+        aiChatController.show()
     }
 
     fun handleAction(action: String?, query: String? = null, solution: String? = null) {
@@ -225,8 +279,19 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     popupView?.findViewById<TextView>(R.id.tvAiResponse)?.text = ansText
                 }
             }
+            FloatingMenuManager.ACTION_OPEN_AI_CHAT -> openAiChatOnly()
+            FloatingMenuManager.ACTION_TRIGGER_SCAN_TO_CHAT -> openAiChatAndScanScreen()
+            FloatingMenuManager.ACTION_AI_CHAT_SCAN_BITMAP -> {
+                FloatingMenuManager.consumePendingScanBitmap()?.let { bmp ->
+                    hideDock()
+                    hidePopupInternal(restoreBubble = false)
+                    hideSelectionBox()
+                    hideBubble()
+                    aiChatController.processCapturedScreenBitmap(bmp)
+                }
+            }
             else -> {
-                if (!isPopupShowing && !isDockShowing && !isBoxShowing) {
+                if (!isPopupShowing && !isDockShowing && !isBoxShowing && !aiChatController.isShowing) {
                     showBubble()
                 }
             }
@@ -257,6 +322,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 safeUpdateView(view, params)
             }
         }
+        aiChatController.applyThemeDisguiseAndNav(title, prefs.hideNavigationEnabled)
     }
 
     @Suppress("DEPRECATION")
@@ -291,19 +357,18 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         listOf(bubbleView, dockView, selectionBoxView, popupView, activationOverlayView).forEach { v ->
             applyNavigationBarMode(v, hideNav)
         }
+        aiChatController.applyThemeDisguiseAndNav(disguisedWindowTitle(), hideNav)
         AutoScannerService.instance?.setImmersiveMode(hideNav)
     }
 
-    @Suppress("DEPRECATION")
     private fun ensureOverlayWindowParams(params: WindowManager.LayoutParams) {
         if (context is AccessibilityService) {
             params.type = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
         }
         params.flags = params.flags or
-            WindowManager.LayoutParams.FLAG_FULLSCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         params.format = PixelFormat.TRANSLUCENT
     }
 
@@ -317,7 +382,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 view.post { applyNavigationBarMode(view, prefs.hideNavigationEnabled) }
                 AutoScannerService.instance?.setImmersiveMode(prefs.hideNavigationEnabled)
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.e("OverlayService", "Gagal menambahkan view overlay", e)
             }
         }
     }
@@ -358,7 +423,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         var initialTouchY = 0f
 
         bubble.setOnTouchListener { _, event ->
-            doubleTapDetector.onTouchEvent(event)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
@@ -377,9 +441,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     val diffX = abs(event.rawX - initialTouchX)
                     val diffY = abs(event.rawY - initialTouchY)
                     if (diffX < touchSlop && diffY < touchSlop) {
-                        if (isStealthMode) {
-                            // Jangan buka dock di stealth mode, biarkan double-tap handle
-                        } else if (isDockShowing) {
+                        if (isDockShowing) {
                             hideDock()
                         } else {
                             showDock()
@@ -396,6 +458,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     }
 
     fun showBubble() {
+        if (isBubbleSuppressedByVolume) return
         if (bubbleView == null) createBubbleView()
         val v = bubbleView ?: return
         val p = bubbleParams ?: return
@@ -452,6 +515,10 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         dockRoot.findViewById<View>(R.id.btnDockAi).setOnClickListener {
             hideDock()
             showMainMenu()
+        }
+
+        dockRoot.findViewById<View>(R.id.btnDockScanChat).setOnClickListener {
+            openAiChatAndScanScreen()
         }
 
         dockRoot.findViewById<View>(R.id.btnDockWeb).setOnClickListener {
@@ -953,8 +1020,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 Toast.makeText(context, "Belum ada kunci jawaban untuk disalin", Toast.LENGTH_SHORT).show()
             }
         }
+        popup.findViewById<View>(R.id.cardMenuScanLayar).setOnClickListener {
+            openAiChatAndScanScreen()
+        }
         popup.findViewById<View>(R.id.btnQuickGoogle).setOnClickListener { selectTab(1) }
         popup.findViewById<View>(R.id.btnQuickMath).setOnClickListener { selectTab(2) }
+        popup.findViewById<View>(R.id.btnQuickAiWeb).setOnClickListener {
+            openAiChatOnly()
+        }
         popup.findViewById<View>(R.id.btnQuickAutoSettings).setOnClickListener { selectTab(3) }
 
         showFlipperMenu()
@@ -2071,6 +2144,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
     fun hideAll() {
         cancelAutoSolveOverlay(returnToMenu = false)
+        aiChatController.hide(notifyClosed = false)
         hidePopupInternal(restoreBubble = false)
         hideDock()
         hideSelectionBox()
@@ -2078,9 +2152,11 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     }
 
     fun destroy() {
+        unregisterVolumeObserver()
         pendingAutoSolveFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoSolveFallbackRunnable = null
         stopDynamicAnimation()
+        aiChatController.destroy()
         AutoScannerService.instance?.setImmersiveMode(false)
         AutoScannerService.onStatusChangedListener = null
         AutoScannerService.onAnswerResultListener = null

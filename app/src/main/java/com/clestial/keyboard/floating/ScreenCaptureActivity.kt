@@ -19,6 +19,7 @@ class ScreenCaptureActivity : Activity() {
         const val EXTRA_CROP_Y = "crop_y"
         const val EXTRA_CROP_W = "crop_w"
         const val EXTRA_CROP_H = "crop_h"
+        const val EXTRA_FULLSCREEN_AI_CHAT = "fullscreen_ai_chat"
         private const val REQUEST_CODE_CAPTURE = 9921
     }
 
@@ -26,6 +27,7 @@ class ScreenCaptureActivity : Activity() {
     private var cropY = 0
     private var cropW = 0
     private var cropH = 0
+    private var fullscreenAiChat = false
     private var projectionManager: MediaProjectionManager? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +36,7 @@ class ScreenCaptureActivity : Activity() {
         cropY = intent.getIntExtra(EXTRA_CROP_Y, 0)
         cropW = intent.getIntExtra(EXTRA_CROP_W, 0)
         cropH = intent.getIntExtra(EXTRA_CROP_H, 0)
+        fullscreenAiChat = intent.getBooleanExtra(EXTRA_FULLSCREEN_AI_CHAT, false)
 
         projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
         if (projectionManager != null) {
@@ -57,11 +60,16 @@ class ScreenCaptureActivity : Activity() {
                     putExtra(MediaProjectionCaptureService.EXTRA_CROP_Y, cropY)
                     putExtra(MediaProjectionCaptureService.EXTRA_CROP_W, cropW)
                     putExtra(MediaProjectionCaptureService.EXTRA_CROP_H, cropH)
+                    putExtra(MediaProjectionCaptureService.EXTRA_FULLSCREEN_AI_CHAT, fullscreenAiChat)
                 }
                 ContextCompat.startForegroundService(this, svcIntent)
             } else {
                 Toast.makeText(this, "Tangkapan layar dibatalkan", Toast.LENGTH_SHORT).show()
-                FloatingMenuManager.start(applicationContext)
+                if (fullscreenAiChat) {
+                    FloatingMenuManager.openAiChat(applicationContext)
+                } else {
+                    FloatingMenuManager.start(applicationContext)
+                }
             }
             finish()
         }

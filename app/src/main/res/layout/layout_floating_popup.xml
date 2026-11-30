@@ -360,6 +360,77 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Card 5: Scan Layar -> AI Web (Gemini) -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardMenuScanLayar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:clickable="true"
+            android:focusable="true"
+            app:cardBackgroundColor="#1E1E24"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="0dp"
+            app:rippleColor="#26D1A3FF"
+            app:strokeColor="#3A2C45"
+            app:strokeWidth="1.2dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="12dp">
+
+                <FrameLayout
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:background="@drawable/bg_flipper_icon_circle">
+
+                    <ImageView
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_kb_mode_image"
+                        android:tint="#D1A3FF"
+                        app:tint="#D1A3FF" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Scan Layar"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Tangkap layar penuh &amp; jawab via Gemini"
+                        android:textColor="#9E9E9E"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_chevron_right"
+                    android:tint="#9E9E9E"
+                    app:tint="#9E9E9E" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- Akses Cepat Fitur Tambahan -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -371,7 +442,7 @@
                 android:id="@+id/btnQuickGoogle"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="4dp"
+                android:layout_marginEnd="3dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_floating_pill"
                 android:minHeight="0dp"
@@ -398,16 +469,31 @@
                 android:textSize="11sp" />
 
             <androidx.appcompat.widget.AppCompatButton
-                android:id="@+id/btnQuickAutoSettings"
+                android:id="@+id/btnQuickAiWeb"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginStart="4dp"
+                android:layout_marginHorizontal="2dp"
                 android:layout_weight="1"
                 android:background="@drawable/bg_floating_pill"
                 android:minHeight="0dp"
                 android:minWidth="0dp"
                 android:stateListAnimator="@null"
-                android:text="Setelan Auto"
+                android:text="AI Web"
+                android:textAllCaps="false"
+                android:textColor="#D1A3FF"
+                android:textSize="11sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnQuickAutoSettings"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="3dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_floating_pill"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:stateListAnimator="@null"
+                android:text="Setelan"
                 android:textAllCaps="false"
                 android:textColor="#9E9E9E"
                 android:textSize="11sp" />

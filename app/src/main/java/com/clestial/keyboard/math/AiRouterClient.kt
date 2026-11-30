@@ -1017,4 +1017,32 @@ Cek: ${solveResult.check}
         }
         return TextAiResult(ok = false, error = lastError)
     }
+
+    /**
+     * Parser anti-crash untuk balasan Gemini multi-bahasa (ID/EN).
+     * Mendukung format [KUNCI] X, "The answer is C", "Jawabannya C", atau huruf kapital A-E berdiri sendiri.
+     * Jika parsing gagal, mengembalikan rawText apa adanya agar tidak pernah kosong atau crash.
+     */
+    fun formatGeminiScanOutput(rawText: String): String {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return ""
+        return try {
+            if (Regex("""(?i)\[KUNCI\]\s*([A-E])\b""").containsMatchIn(clean)) {
+                return clean
+            }
+            val looseRegex = Regex(
+                """(?i)(?:kunci|jawabannya|jawaban|answer(?:\s+is)?|opsi|option)\s*[:\-]?\s*\*{0,2}([A-E])\b"""
+            )
+            val matchedLetter = looseRegex.find(clean)?.groupValues?.getOrNull(1)?.uppercase()
+                ?: Regex("""\b([A-E])\b""").find(clean)?.groupValues?.getOrNull(1)?.uppercase()
+
+            if (!matchedLetter.isNullOrBlank()) {
+                "[KUNCI] $matchedLetter | $clean"
+            } else {
+                clean
+            }
+        } catch (_: Exception) {
+            clean
+        }
+    }
 }
