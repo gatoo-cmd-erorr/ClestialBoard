@@ -25,6 +25,9 @@ object AiRouterClient {
     private const val RATE_WINDOW_MS = 60_000L
     private const val MAX_PER_MINUTE = 10
 
+    const val FULLSCREEN_VISION_SCAN_PROMPT =
+        "Baca soal dan paragraf panjang dari gambar full screen ini, abaikan tombol navigasi. Jawab soal dengan format [KUNCI] X"
+
     data class ConfigSummary(
         val endpoint: String,
         val apiKey: String,
@@ -640,11 +643,22 @@ object AiRouterClient {
         }
     }
 
+    /** Bentuk payload JSON Vision untuk endpoint /v1/gemini/scan dengan prompt full screen. */
+    fun buildGeminiScanPayload(
+        base64Jpeg: String,
+        prompt: String = FULLSCREEN_VISION_SCAN_PROMPT
+    ): String {
+        return JSONObject().apply {
+            put("image", base64Jpeg)
+            put("prompt", prompt)
+        }.toString()
+    }
+
     /** Analisis gambar (Base64 JPEG) via endpoint 9Router / OpenAI-compatible Vision. */
     fun askVision(
         prefs: Prefs,
         base64Jpeg: String,
-        prompt: String = "Baca soal atau isi gambar ini dengan teliti, lalu berikan jawaban yang benar beserta penjelasan singkat dalam Bahasa Indonesia.",
+        prompt: String = FULLSCREEN_VISION_SCAN_PROMPT,
         onDone: (TextAiResult) -> Unit
     ) {
         val cleanB64 = base64Jpeg.trim()

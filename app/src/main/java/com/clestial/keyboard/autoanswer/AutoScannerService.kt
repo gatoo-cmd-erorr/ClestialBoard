@@ -173,7 +173,7 @@ class AutoScannerService : AccessibilityService() {
         }
 
         if (!prefs.autoAnswerEnabled) return
-        if (!isContinuousRunning) return
+        if (isContinuousRunning) return
 
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -495,11 +495,17 @@ class AutoScannerService : AccessibilityService() {
 
         val nodes = collectNodesDeep(root)
         val screenText = nodes.joinToString("\n") { it.text }.trim()
-        Log.d("AutoScannerService", "LoopStep nodes=${nodes.size}, textLen=${screenText.length}")
-
-        // Pengaman Resume State: Jika teks soal yang dibaca sama dengan lastQuestionText, langsung cari Next (>) dan klik
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val hasLargeImage = hasLargeImageView(root, screenWidth, screenHeight)
+        val forceVision = hasLargeImage || screenText.length < 20
         val currentStem = extractQuestionStem(screenText)
-        if (currentStem.isNotBlank() && (currentStem == lastQuestionText || currentStem == lastQuestionStem)) {
+        Log.d("AutoScannerService", "LoopStep nodes=${nodes.size}, textLen=${screenText.length}, largeImg=$hasLargeImage, forceVision=$forceVision")
+
+        // Pengaman Resume State: Abaikan teks statis pendek (<20) atau soal bergambar (wajib Vision)
+        if (!forceVision &&
+            currentStem.length >= 20 &&
+            (currentStem == lastQuestionText || currentStem == lastQuestionStem)
+        ) {
             Log.d("AutoScannerService", "Resume: Soal ini barusan dijawab ($currentStem). Langsung cari tombol Next.")
             mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
             return
@@ -547,7 +553,7 @@ class AutoScannerService : AccessibilityService() {
                 return@execute
             }
 
-            val payload = JSONObject().apply { put("image", b64) }.toString()
+            val payload = AiRouterClient.buildGeminiScanPayload(b64)
             val reqBuilder = Request.Builder()
                 .url(GEMINI_SCAN_URL)
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -587,7 +593,7 @@ class AutoScannerService : AccessibilityService() {
                         if (extracted.isBlank()) {
                             solveLoopWithTextFallback(screenTextFallback)
                         } else {
-                            if (currentStem.isNotBlank()) {
+                            if (currentStem.length >= 20) {
                                 lastQuestionText = currentStem
                                 lastQuestionStem = currentStem
                             }
@@ -609,7 +615,7 @@ class AutoScannerService : AccessibilityService() {
         if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
             val local = AbcdSolver.parseFromText(screenText)?.let { AbcdSolver.solveLocally(it) }
             if (local != null && local.ok) {
-                if (currentStem.isNotBlank()) {
+                if (currentStem.length >= 20) {
                     lastQuestionText = currentStem
                     lastQuestionStem = currentStem
                 }
@@ -625,7 +631,7 @@ class AutoScannerService : AccessibilityService() {
         AiRouterClient.askQuestion(prefs, prompt) { res ->
             if (!isContinuousRunning || isPaused) return@askQuestion
             if (res.ok && res.text.isNotBlank()) {
-                if (currentStem.isNotBlank()) {
+                if (currentStem.length >= 20) {
                     lastQuestionText = currentStem
                     lastQuestionStem = currentStem
                 }
@@ -656,24 +662,38 @@ class AutoScannerService : AccessibilityService() {
                 val editableNode = findEditableNode(root)
                 if (editableNode != null) {
                     fillEditableNodeSafely(editableNode, parsed.essayText)
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                } else {
+                    abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                 }
-                mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
             }
 
             AiRouterClient.ExamQuestionType.BENAR_SALAH -> {
-                executeTrueFalseRowClicks(root, nodes, parsed.trueFalseItems, 0) {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                if (parsed.trueFalseItems.isEmpty()) {
+                    abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                } else {
+                    executeTrueFalseRowClicks(root, nodes, parsed.trueFalseItems, 0, matchedCount = 0) { anyMatched ->
+                        if (anyMatched) {
+                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                        } else {
+                            abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                        }
+                    }
                 }
             }
 
             AiRouterClient.ExamQuestionType.PG_KOMPLEKS -> {
                 val letters = parsed.letters
                 if (letters.isNotEmpty()) {
-                    clickCheckBoxesSequentially(nodes, root, letters, 0) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    clickCheckBoxesSequentially(nodes, root, letters, 0, matchedCount = 0) { allClicked ->
+                        if (allClicked) {
+                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                        } else {
+                            abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                        }
                     }
                 } else {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                 }
             }
 
@@ -687,14 +707,27 @@ class AutoScannerService : AccessibilityService() {
                 val singleLetter = parsed.letters.firstOrNull()
                 val targetNode = findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
                 if (targetNode != null) {
-                    clickChoiceNodeDirectOrGesture(targetNode) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    clickChoiceNodeDirectOrGesture(targetNode) { clicked ->
+                        if (clicked) {
+                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                        } else {
+                            abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                        }
                     }
                 } else {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                 }
             }
         }
+    }
+
+    private fun abortLoopOnMissingAnswer(reason: String, formattedReply: String) {
+        Log.w("AutoScannerService", "Loop dijeda: $reason")
+        lastQuestionText = ""
+        lastQuestionStem = ""
+        stopGeneration()
+        emitStatus(reason)
+        broadcastAutoSolveState(reason, formattedReply, false)
     }
 
     private fun clickCheckBoxesSequentially(
@@ -702,26 +735,39 @@ class AutoScannerService : AccessibilityService() {
         root: AccessibilityNodeInfo,
         letters: List<Char>,
         index: Int,
-        onAllDone: () -> Unit
+        matchedCount: Int = 0,
+        onAllDone: (Boolean) -> Unit
     ) {
-        if (!isContinuousRunning || index >= letters.size) {
-            onAllDone()
+        if (!isContinuousRunning) {
+            onAllDone(false)
+            return
+        }
+        if (index >= letters.size) {
+            onAllDone(matchedCount > 0)
             return
         }
         val target = findCheckableOptionNode(root, nodes, letters[index])
-        if (target != null && !target.isChecked) {
+        if (target == null) {
+            Log.d("AutoScannerService", "PG_KOMPLEKS target tidak ditemukan untuk opt=${letters[index]}")
+            onAllDone(false)
+            return
+        }
+        if (!target.isChecked) {
             val cRect = Rect()
             target.getBoundsInScreen(cRect)
             Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} bounds=$cRect")
             clickChoiceNodeDirectOrGesture(target) { ok ->
                 Log.d("AutoScannerService", "PG_KOMPLEKS click opt=${letters[index]} result=$ok")
+                if (!ok) {
+                    onAllDone(false)
+                    return@clickChoiceNodeDirectOrGesture
+                }
                 mainHandler.postDelayed({
-                    clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
+                    clickCheckBoxesSequentially(nodes, root, letters, index + 1, matchedCount + 1, onAllDone)
                 }, 260L)
             }
         } else {
-            Log.d("AutoScannerService", "PG_KOMPLEKS skip opt=${letters[index]} targetNull=${target == null}")
-            clickCheckBoxesSequentially(nodes, root, letters, index + 1, onAllDone)
+            clickCheckBoxesSequentially(nodes, root, letters, index + 1, matchedCount + 1, onAllDone)
         }
     }
 
@@ -773,10 +819,15 @@ class AutoScannerService : AccessibilityService() {
         nodes: List<ScannedNode>,
         items: List<Pair<String, Boolean>>,
         index: Int,
-        onAllDone: () -> Unit
+        matchedCount: Int = 0,
+        onAllDone: (Boolean) -> Unit
     ) {
-        if (!isContinuousRunning || index >= items.size) {
-            onAllDone()
+        if (!isContinuousRunning) {
+            onAllDone(false)
+            return
+        }
+        if (index >= items.size) {
+            onAllDone(matchedCount > 0)
             return
         }
         val (hint, isBenar) = items[index]
@@ -810,19 +861,27 @@ class AutoScannerService : AccessibilityService() {
             row?.getOrNull(btnIdx)?.first
         }
 
-        if (targetButton != null && !targetButton.isChecked) {
+        if (targetButton == null) {
+            Log.d("AutoScannerService", "BENAR_SALAH target tidak ditemukan row=$index")
+            onAllDone(false)
+            return
+        }
+        if (!targetButton.isChecked) {
             val bRect = Rect()
             targetButton.getBoundsInScreen(bRect)
             Log.d("AutoScannerService", "BENAR_SALAH click row=$index isBenar=$isBenar bounds=$bRect")
             clickChoiceNodeDirectOrGesture(targetButton) { ok ->
                 Log.d("AutoScannerService", "BENAR_SALAH click result=$ok")
+                if (!ok) {
+                    onAllDone(false)
+                    return@clickChoiceNodeDirectOrGesture
+                }
                 mainHandler.postDelayed({
-                    executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
+                    executeTrueFalseRowClicks(root, nodes, items, index + 1, matchedCount + 1, onAllDone)
                 }, 260L)
             }
         } else {
-            Log.d("AutoScannerService", "BENAR_SALAH skip row=$index targetNull=${targetButton == null}")
-            executeTrueFalseRowClicks(root, nodes, items, index + 1, onAllDone)
+            executeTrueFalseRowClicks(root, nodes, items, index + 1, matchedCount + 1, onAllDone)
         }
     }
 
@@ -866,34 +925,32 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun proceedToNextOrFinish() {
-        if (!isContinuousRunning) return
+        if (!isContinuousRunning || isPaused) return
         val root = rootInActiveWindow ?: run {
             scheduleNextLoopStep(1500L)
             return
         }
-        val nodes = collectNodesDeep(root)
 
-        val nextBtn = findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut", ">"))
-            ?: findSpatialBottomRightButton(root)
-
-        if (nextBtn != null) {
-            clickChoiceNodeDirectOrGesture(nextBtn) {
-                scheduleNextLoopStep(1500L)
+        clickNextButton(root) { clicked ->
+            if (!isContinuousRunning || isPaused) return@clickNextButton
+            if (clicked) {
+                scheduleNextLoopStep(2000L)
+                return@clickNextButton
             }
-            return
-        }
 
-        val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
-        if (submitBtn != null) {
-            clickChoiceNodeDirectOrGesture(submitBtn) {
-                isContinuousRunning = false
-                broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
+            val nodes = collectNodesDeep(root)
+            val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
+            if (submitBtn != null) {
+                clickChoiceNodeDirectOrGesture(submitBtn) {
+                    isContinuousRunning = false
+                    broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
+                }
+                return@clickNextButton
             }
-            return
-        }
 
-        isContinuousRunning = false
-        broadcastAutoSolveState("Selesai!", null, false)
+            isContinuousRunning = false
+            broadcastAutoSolveState("Selesai!", null, false)
+        }
     }
 
     private fun scheduleNextLoopStep(delayMs: Long) {
@@ -991,15 +1048,65 @@ class AutoScannerService : AccessibilityService() {
         }?.node
     }
 
-    private fun findSpatialBottomRightButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun getScreenDimensions(): Pair<Int, Int> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val wm = getSystemService(WINDOW_SERVICE) as? WindowManager
+                val bounds = wm?.maximumWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    return bounds.width() to bounds.height()
+                }
+            } catch (_: Exception) {
+            }
+        }
         val dm = resources.displayMetrics
-        val minTop = (dm.heightPixels * 0.72f).toInt()
-        val minLeft = (dm.widthPixels * 0.55f).toInt()
+        return dm.widthPixels to dm.heightPixels
+    }
+
+    private fun clickNextButton(root: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val minCenterY = screenHeight * 0.80f
+        val minCenterX = screenWidth * 0.75f
+        val leftGuardX = screenWidth * 0.30f
+        val midMinX = screenWidth * 0.40f
+        val midMaxX = screenWidth * 0.60f
+
         val candidates = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
         collectClickableNodes(root, candidates)
-        return candidates.firstOrNull { (_, r) ->
-            r.top >= minTop && r.left >= minLeft && r.width() > 20 && r.height() > 20
-        }?.first
+
+        // Cari tombol Next (>) di area kanan bawah; blokir zona kiri (<30%) dan tengah (~50%)
+        val nextNode = candidates
+            .filter { (node, rect) ->
+                val cx = rect.centerX().toFloat()
+                val cy = rect.centerY().toFloat()
+                node.isClickable &&
+                    rect.width() > 12 &&
+                    rect.height() > 12 &&
+                    cx >= leftGuardX &&
+                    !(cx in midMinX..midMaxX) &&
+                    cy > minCenterY &&
+                    cx > minCenterX
+            }
+            .maxByOrNull { (_, rect) -> rect.centerX() }
+            ?.first
+
+        if (nextNode != null) {
+            val rect = Rect()
+            nextNode.getBoundsInScreen(rect)
+            Log.d("AutoScannerService", "clickNextButton: spatial node bounds=$rect screen=${screenWidth}x${screenHeight}")
+            clickChoiceNodeDirectOrGesture(nextNode, onComplete)
+            return
+        }
+
+        // Fallback Blind Tap jika node panah kanan bawah tidak terdeteksi
+        val blindX = (screenWidth * 0.85f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+        val blindY = (screenHeight * 0.90f).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        Log.d("AutoScannerService", "clickNextButton: Blind Tap ($blindX, $blindY) screen=${screenWidth}x${screenHeight}")
+        dispatchBlindTap(blindX, blindY, onComplete)
+    }
+
+    private fun dispatchBlindTap(x: Float, y: Float, onComplete: (Boolean) -> Unit) {
+        dispatchTapGesture(x, y, 60L, onComplete)
     }
 
     private fun collectClickableNodes(
@@ -1328,8 +1435,14 @@ class AutoScannerService : AccessibilityService() {
         }
 
         val stemKey = parsedQuestion?.questionText ?: cleanText
-        // Pengaman Resume State: Jika teks soal sama dengan lastQuestionText/lastQuestionStem, langsung cari Next (>) dan klik
-        if (stemKey.isNotBlank() && (stemKey == lastQuestionStem || stemKey == lastQuestionText)) {
+        val rootNow = rootInActiveWindow
+        val (sw, sh) = getScreenDimensions()
+        val forceVisualScan = (rootNow != null && hasLargeImageView(rootNow, sw, sh)) || cleanText.length < 20
+        // Pengaman Resume State: Abaikan teks statis/pendek (<20) atau layar dengan ImageView besar
+        if (!forceVisualScan &&
+            stemKey.length >= 20 &&
+            (stemKey == lastQuestionStem || stemKey == lastQuestionText)
+        ) {
             Log.d("AutoScannerService", "Resume: Soal sama dengan yang barusan dijawab. Langsung cari tombol Next.")
             isScanningOrAnswering = false
             mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
@@ -1521,35 +1634,32 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         return if (ms >= 1000L) String.format(Locale.US, "%.1fs", ms / 1000.0) else "${ms}ms"
     }
 
-    private fun clickChoiceNodeDirectOrGesture(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
-        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            onComplete(true)
-            return
-        }
-
-        var parent = node.parent
-        while (parent != null) {
-            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                onComplete(true)
-                return
-            }
-            parent = parent.parent
-        }
-
+    private fun resolveTapBounds(node: AccessibilityNodeInfo): Rect? {
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        if (rect.width() <= 0 || rect.height() <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+        if (rect.width() > 0 && rect.height() > 0) return rect
+        var parent = node.parent
+        while (parent != null) {
+            parent.getBoundsInScreen(rect)
+            if (rect.width() > 0 && rect.height() > 0) return rect
+            parent = parent.parent
+        }
+        return null
+    }
+
+    private fun dispatchTapGesture(
+        tapX: Float,
+        tapY: Float,
+        durationMs: Long,
+        onComplete: (Boolean) -> Unit
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
             onComplete(false)
             return
         }
-
-        val tapX = rect.centerX().toFloat()
-        val tapY = rect.centerY().toFloat()
-
         val path = Path().apply { moveTo(tapX, tapY) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-
         val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 onComplete(true)
@@ -1559,58 +1669,36 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
                 onComplete(false)
             }
         }, null)
-
         if (!dispatched) {
             onComplete(false)
         }
     }
 
-    private fun clickNodeWithHumanization(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
-        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            onComplete(true)
-            return
-        }
-
-        var parent = node.parent
-        while (parent != null) {
-            if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                onComplete(true)
-                return
-            }
-            parent = parent.parent
-        }
-
-        val rect = Rect()
-        node.getBoundsInScreen(rect)
-        if (rect.width() <= 0 || rect.height() <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+    private fun clickChoiceNodeDirectOrGesture(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
+        val rect = resolveTapBounds(node)
+        if (rect == null) {
             onComplete(false)
             return
         }
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val tapX = rect.centerX().toFloat().coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+        val tapY = rect.centerY().toFloat().coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        dispatchTapGesture(tapX, tapY, 50L, onComplete)
+    }
 
-        val dm = resources.displayMetrics
+    private fun clickNodeWithHumanization(node: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
+        val rect = resolveTapBounds(node)
+        if (rect == null) {
+            onComplete(false)
+            return
+        }
+        val (screenWidth, screenHeight) = getScreenDimensions()
         val jitterX = Random.nextInt(-10, 10)
         val jitterY = Random.nextInt(-10, 10)
-        val tapX = (rect.centerX() + jitterX).coerceIn(1, dm.widthPixels - 1).toFloat()
-        val tapY = (rect.centerY() + jitterY).coerceIn(1, dm.heightPixels - 1).toFloat()
-
-        val path = Path().apply { moveTo(tapX, tapY) }
+        val tapX = (rect.centerX() + jitterX).coerceIn(1, (screenWidth - 1).coerceAtLeast(1)).toFloat()
+        val tapY = (rect.centerY() + jitterY).coerceIn(1, (screenHeight - 1).coerceAtLeast(1)).toFloat()
         val duration = Random.nextLong(65L, 115L)
-        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
-
-        val dispatched = dispatchGesture(gesture, object : GestureResultCallback() {
-            override fun onCompleted(gestureDescription: GestureDescription?) {
-                onComplete(true)
-            }
-
-            override fun onCancelled(gestureDescription: GestureDescription?) {
-                onComplete(false)
-            }
-        }, null)
-
-        if (!dispatched) {
-            onComplete(false)
-        }
+        dispatchTapGesture(tapX, tapY, duration, onComplete)
     }
 
     private fun copyToClipboard(solution: AbcdSolutionResult) {
@@ -1724,19 +1812,44 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         }, 120)
     }
 
+    private fun hasLargeImageView(
+        node: AccessibilityNodeInfo?,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        if (node == null || isOwnPackageBlocked(node)) return false
+        val cls = node.className?.toString().orEmpty()
+        if (node.isVisibleToUser &&
+            (cls.contains("ImageView", ignoreCase = true) || cls.endsWith(".Image", ignoreCase = true))
+        ) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() >= (screenWidth * 0.25f) && rect.height() >= (screenHeight * 0.12f)) {
+                return true
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (hasLargeImageView(node.getChild(i), screenWidth, screenHeight)) return true
+        }
+        return false
+    }
+
     private fun extractQuestionStem(screenText: String): String {
         val parsed = AbcdSolver.parseFromText(screenText)?.questionText?.trim()
-        if (!parsed.isNullOrBlank()) return parsed
+        if (!parsed.isNullOrBlank() && parsed.length >= 20) return parsed
+        val staticHeaderRegex = Regex("""^(no\.?\s*\d+(/\d+)?|\d{1,2}:\d{2}(:\d{2})?|ragu-ragu\??|pilih jawaban.*)$""", RegexOption.IGNORE_CASE)
         val lines = screenText.lines().map { it.trim() }.filter { it.length > 3 }
         val candidate = lines.filter { line ->
             !line.startsWith("A.", ignoreCase = true) &&
             !line.startsWith("B.", ignoreCase = true) &&
             !line.startsWith("C.", ignoreCase = true) &&
             !line.startsWith("D.", ignoreCase = true) &&
+            !line.startsWith("E.", ignoreCase = true) &&
             !line.equals("Berikutnya", ignoreCase = true) &&
             !line.equals("Next", ignoreCase = true) &&
-            !line.equals("Kumpulkan", ignoreCase = true)
-        }.take(3).joinToString(" ")
-        return candidate.ifBlank { screenText.take(120) }
+            !line.equals("Kumpulkan", ignoreCase = true) &&
+            !staticHeaderRegex.matches(line)
+        }.take(3).joinToString(" ").trim()
+        return candidate
     }
 }

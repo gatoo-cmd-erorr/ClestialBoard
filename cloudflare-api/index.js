@@ -357,12 +357,16 @@ async function handleGeminiScan(request, env) {
     return jsonResponse({ error: "GEMINI_API_KEY belum dikonfigurasi di server" }, 500);
   }
 
+  const defaultPrompt = "You are an AI exam solver. Read the text or image provided. The user might make typos or use English/Indonesian. Ignore typos and answer the question. Output MUST strictly follow this format: [KUNCI] <A/B/C/D or Answer> | <Short Reason>";
+  const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+  const finalPrompt = customPrompt || defaultPrompt;
+
   const payload = {
     contents: [
       {
         parts: [
           {
-            text: "You are an AI exam solver. Read the text or image provided. The user might make typos or use English/Indonesian. Ignore typos and answer the question. Output MUST strictly follow this format: [KUNCI] <A/B/C/D or Answer> | <Short Reason>"
+            text: finalPrompt
           },
           {
             inline_data: {
