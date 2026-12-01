@@ -349,8 +349,11 @@ async function handleGeminiScan(request, env) {
 
   const rawImage = (body?.image || "").trim();
   const base64Image = rawImage.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "").trim();
-  if (!base64Image) {
-    return jsonResponse({ error: "Field 'image' (Base64) wajib diisi" }, 400);
+  const rawText = typeof body?.text === "string" ? body.text.trim() : "";
+  const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
+
+  if (!base64Image && !rawText && !customPrompt) {
+    return jsonResponse({ error: "Field 'image' (Base64) atau 'text' wajib diisi" }, 400);
   }
 
   if (!env.GEMINI_API_KEY) {
@@ -358,23 +361,24 @@ async function handleGeminiScan(request, env) {
   }
 
   const defaultPrompt = "You are an AI exam solver. Read the text or image provided. The user might make typos or use English/Indonesian. Ignore typos and answer the question. Output MUST strictly follow this format: [KUNCI] <A/B/C/D or Answer> | <Short Reason>";
-  const customPrompt = typeof body?.prompt === "string" ? body.prompt.trim() : "";
-  const finalPrompt = customPrompt || defaultPrompt;
+  const finalPrompt = customPrompt
+    ? (rawText && !customPrompt.includes(rawText.slice(0, 40)) ? `${customPrompt}\n\n${rawText}` : customPrompt)
+    : (rawText ? `${defaultPrompt}\n\n${rawText}` : defaultPrompt);
+
+  const parts = [{ text: finalPrompt }];
+  if (base64Image) {
+    parts.push({
+      inline_data: {
+        mime_type: "image/jpeg",
+        data: base64Image
+      }
+    });
+  }
 
   const payload = {
     contents: [
       {
-        parts: [
-          {
-            text: finalPrompt
-          },
-          {
-            inline_data: {
-              mime_type: "image/jpeg",
-              data: base64Image
-            }
-          }
-        ]
+        parts
       }
     ],
     safetySettings: [

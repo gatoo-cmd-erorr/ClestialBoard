@@ -718,17 +718,17 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
                 isFocusable = false
             }.also { triggerBubbleView = it }
 
-            // Gunakan token dari window IME agar menempel di layer keyboard yang kebal blokir aplikasi
+            // Gunakan token dari window IME dengan TYPE_INPUT_METHOD_DIALOG agar tetap di layer IME (anti-blokir)
+            // namun tetap menghormati Gravity.END | Gravity.CENTER_VERTICAL (tidak dipaksa ke BOTTOM)
             val imeToken: IBinder? = window?.window?.attributes?.token
                 ?: window?.window?.decorView?.windowToken
 
-            val overlayType = if (imeToken != null) {
-                WindowManager.LayoutParams.TYPE_INPUT_METHOD
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
+            val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(this)
+            val overlayType = when {
+                imeToken != null -> WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG
+                canOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                canOverlay -> @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
+                else -> WindowManager.LayoutParams.TYPE_INPUT_METHOD
             }
 
             val params = WindowManager.LayoutParams(
@@ -740,10 +740,12 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply {
-                if (imeToken != null) {
+                if (overlayType == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG ||
+                    overlayType == WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                ) {
                     token = imeToken
                 }
-                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
                 x = 0
                 y = 0
             }
@@ -792,8 +794,35 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
                 isBubbleShowing = true
                 updateTriggerBubbleUi(isAutoSolveRunning)
             } catch (e: Exception) {
-                Log.e("ClestialIME", "Gagal menambahkan Trigger Bubble di layer IME", e)
-                // Jadwalkan ulang jika window token belum siap
+                Log.e("ClestialIME", "Gagal menambahkan Trigger Bubble di layer IME, coba fallback overlay", e)
+                if (overlayType == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG && canOverlay) {
+                    try {
+                        val fallbackParams = WindowManager.LayoutParams(
+                            sizePx,
+                            sizePx,
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                WindowManager.LayoutParams.TYPE_PHONE
+                            },
+                            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            PixelFormat.TRANSLUCENT
+                        ).apply {
+                            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                            x = 0
+                            y = 0
+                        }
+                        wm.addView(bubble, fallbackParams)
+                        triggerBubbleParams = fallbackParams
+                        isBubbleShowing = true
+                        updateTriggerBubbleUi(isAutoSolveRunning)
+                        return@post
+                    } catch (_: Exception) {
+                    }
+                }
                 mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
             }
         }

@@ -2,6 +2,7 @@ package com.clestial.keyboard.floating
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -304,17 +305,27 @@ class AiChatOverlayController(
         isShowing = true
 
         val accService = AutoScannerService.instance
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val lockState = am?.lockTaskModeState ?: ActivityManager.LOCK_TASK_MODE_NONE
+        val isPinned = lockState == ActivityManager.LOCK_TASK_MODE_PINNED ||
+            lockState == ActivityManager.LOCK_TASK_MODE_LOCKED ||
+            (accService?.isScreenPinned() == true)
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && isPinned) {
+            hideSilentlyForCapture()
+            Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
+            return
+        }
+
         if (accService != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             accService.captureFullScreenBitmap { capturedBitmap ->
                 mainHandler.post {
                     if (capturedBitmap != null) {
                         show()
                         processCapturedScreenBitmap(capturedBitmap)
-                    } else if (accService.isScreenPinned()) {
+                    } else if (isPinned) {
                         hideSilentlyForCapture()
-                        accService.simulateUnpinGesture {
-                            mainHandler.postDelayed({ onRequestMediaProjectionScan() }, 900L)
-                        }
+                        Toast.makeText(context, "Screenshot diblokir aplikasi di Pin Mode", Toast.LENGTH_SHORT).show()
                     } else {
                         hideSilentlyForCapture()
                         onRequestMediaProjectionScan()
@@ -323,10 +334,8 @@ class AiChatOverlayController(
             }
         } else {
             hideSilentlyForCapture()
-            if (accService != null && accService.isScreenPinned()) {
-                accService.simulateUnpinGesture {
-                    mainHandler.postDelayed({ onRequestMediaProjectionScan() }, 900L)
-                }
+            if (isPinned) {
+                Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
             } else {
                 onRequestMediaProjectionScan()
             }
@@ -619,7 +628,14 @@ class AiChatOverlayController(
             textSize = 12.5f
             setLineSpacing(dp(2f).toFloat(), 1f)
             setTextIsSelectable(true)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             maxWidth = maxBubbleW - dp(22f)
+            if (text.length > 14) {
+                minWidth = (maxBubbleW * 0.68f).toInt().coerceAtMost(maxBubbleW - dp(22f))
+            }
         }
 
         bubble.addView(tvBadge)

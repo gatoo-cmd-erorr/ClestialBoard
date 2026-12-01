@@ -4,7 +4,6 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="#E616141C"
-    android:maxHeight="150dp"
     android:orientation="vertical"
     android:visibility="gone">
 
@@ -112,28 +111,32 @@
 
             <TextView
                 android:id="@+id/tvKbAiStatus"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:fontFamily="sans-serif-medium"
-                android:maxLines="1"
                 android:text="Memindai..."
                 android:textColor="#D1A3FF"
                 android:textSize="10.5sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
 
-            <TextView
-                android:id="@+id/tvKbAiResult"
+            <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif"
-                android:lineSpacingExtra="2dp"
-                android:maxLines="3"
-                android:text="Siap. Ketuk Scan Layar atau Auto Solve."
-                android:textColor="#F8FAFC"
-                android:textIsSelectable="true"
-                android:textSize="12sp" />
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvKbAiResult"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif"
+                    android:lineSpacingExtra="2dp"
+                    android:text="Siap. Ketuk Scan Layar atau Auto Solve."
+                    android:textColor="#F8FAFC"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 

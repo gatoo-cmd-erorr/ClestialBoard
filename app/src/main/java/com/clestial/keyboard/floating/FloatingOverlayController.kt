@@ -697,8 +697,12 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                     }
                 }
             } else if (accService != null && accService.isScreenPinned()) {
-                accService.simulateUnpinGesture {
-                    mainHandler.postDelayed({ launchMediaProjection() }, 1000L)
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
+                } else {
+                    accService.simulateUnpinGesture {
+                        mainHandler.postDelayed({ launchMediaProjection() }, 1000L)
+                    }
                 }
             } else {
                 launchMediaProjection()

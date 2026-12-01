@@ -533,8 +533,90 @@ class AutoScannerService : AccessibilityService() {
                 }
             }
         } else {
+            if (isScreenPinned()) {
+                mainHandler.post {
+                    Toast.makeText(this, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_SHORT).show()
+                }
+            }
             solveLoopWithTextFallback(screenText)
         }
+    }
+
+    private fun stopLoopWithError(statusMessage: String) {
+        Log.e("AutoScannerService", "Auto-Solve dihentikan karena error: $statusMessage")
+        stopGeneration()
+        emitStatus(statusMessage)
+        broadcastAutoSolveState(statusMessage, statusMessage, false)
+    }
+
+    private fun postToGeminiScanEndpoint(
+        payload: String,
+        currentStem: String,
+        screenTextFallback: String,
+        allowTextFallbackOnError: Boolean
+    ) {
+        val reqBuilder = Request.Builder()
+            .url(GEMINI_SCAN_URL)
+            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        val jwt = prefs.licenseJwtToken.trim()
+        if (jwt.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $jwt")
+        }
+
+        loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Log.e("AutoSolveLoop", "Scan Gemini gagal", e)
+                mainHandler.post {
+                    if (!isContinuousRunning || isPaused) return@post
+                    if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
+                        solveLoopWithTextFallback(screenTextFallback)
+                    } else {
+                        stopLoopWithError("Gagal koneksi API Gemini: ${e.message ?: "Timeout"}")
+                    }
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val body = response.use { it.body?.string().orEmpty() }
+                val ok = response.isSuccessful
+                mainHandler.post {
+                    if (!isContinuousRunning || isPaused) return@post
+                    if (!ok || body.isBlank()) {
+                        if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
+                            solveLoopWithTextFallback(screenTextFallback)
+                        } else {
+                            val errMsg = try {
+                                JSONObject(body).optString("error", "HTTP $code")
+                            } catch (_: Exception) {
+                                "HTTP $code"
+                            }
+                            stopLoopWithError("Error API Gemini ($errMsg)")
+                        }
+                        return@post
+                    }
+                    val extracted = try {
+                        val t = body.trim()
+                        if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                    } catch (_: Exception) {
+                        body.trim()
+                    }
+                    if (extracted.isBlank()) {
+                        if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
+                            solveLoopWithTextFallback(screenTextFallback)
+                        } else {
+                            stopLoopWithError("Respons API Gemini kosong")
+                        }
+                    } else {
+                        if (currentStem.length >= 20) {
+                            lastQuestionText = currentStem
+                            lastQuestionStem = currentStem
+                        }
+                        handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
+                    }
+                }
+            }
+        })
     }
 
     private fun solveLoopWithGeminiScan(bitmap: Bitmap, screenTextFallback: String) {
@@ -554,93 +636,34 @@ class AutoScannerService : AccessibilityService() {
             }
 
             val payload = AiRouterClient.buildGeminiScanPayload(b64)
-            val reqBuilder = Request.Builder()
-                .url(GEMINI_SCAN_URL)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            val jwt = prefs.licenseJwtToken.trim()
-            if (jwt.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $jwt")
-            }
-
-            loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    Log.e("AutoSolveLoop", "Scan gagal", e)
-                    mainHandler.post {
-                        if (screenTextFallback.length >= 5) {
-                            solveLoopWithTextFallback(screenTextFallback)
-                        } else {
-                            broadcastAutoSolveState("Gagal memindai, coba lagi", null, isContinuousRunning)
-                            scheduleNextLoopStep(1500L)
-                        }
-                    }
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val body = response.use { it.body?.string().orEmpty() }
-                    val ok = response.isSuccessful
-                    mainHandler.post {
-                        if (!isContinuousRunning || isPaused) return@post
-                        if (!ok || body.isBlank()) {
-                            solveLoopWithTextFallback(screenTextFallback)
-                            return@post
-                        }
-                        val extracted = try {
-                            val t = body.trim()
-                            if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
-                        } catch (_: Exception) {
-                            body.trim()
-                        }
-                        if (extracted.isBlank()) {
-                            solveLoopWithTextFallback(screenTextFallback)
-                        } else {
-                            if (currentStem.length >= 20) {
-                                lastQuestionText = currentStem
-                                lastQuestionStem = currentStem
-                            }
-                            handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
-                        }
-                    }
-                }
-            })
+            postToGeminiScanEndpoint(
+                payload = payload,
+                currentStem = currentStem,
+                screenTextFallback = screenTextFallback,
+                allowTextFallbackOnError = true
+            )
         }
     }
 
     private fun solveLoopWithTextFallback(screenText: String) {
         if (!isContinuousRunning || isPaused) return
         if (screenText.length < 5) {
-            scheduleNextLoopStep(1500L)
+            stopLoopWithError("Teks soal tidak terbaca di layar")
             return
         }
         val currentStem = extractQuestionStem(screenText)
-        if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
-            val local = AbcdSolver.parseFromText(screenText)?.let { AbcdSolver.solveLocally(it) }
-            if (local != null && local.ok) {
-                if (currentStem.length >= 20) {
-                    lastQuestionText = currentStem
-                    lastQuestionStem = currentStem
-                }
-                val formatted = "[KUNCI] ${local.selectedOption ?: local.optionText} | ${local.explanation}"
-                handleLoopAiReply(formatted)
-            } else {
-                isContinuousRunning = false
-                broadcastAutoSolveState("API belum siap", null, false)
-            }
-            return
-        }
         val prompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${screenText.take(1800)}"
-        AiRouterClient.askQuestion(prefs, prompt) { res ->
-            if (!isContinuousRunning || isPaused) return@askQuestion
-            if (res.ok && res.text.isNotBlank()) {
-                if (currentStem.length >= 20) {
-                    lastQuestionText = currentStem
-                    lastQuestionStem = currentStem
-                }
-                handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(res.text))
-            } else {
-                broadcastAutoSolveState("Menunggu soal...", null, isContinuousRunning)
-                scheduleNextLoopStep(1500L)
-            }
-        }
+        val payload = JSONObject().apply {
+            put("text", screenText.take(1800))
+            put("prompt", prompt)
+        }.toString()
+
+        postToGeminiScanEndpoint(
+            payload = payload,
+            currentStem = currentStem,
+            screenTextFallback = "",
+            allowTextFallbackOnError = false
+        )
     }
 
     private fun handleLoopAiReply(formattedReply: String) {
