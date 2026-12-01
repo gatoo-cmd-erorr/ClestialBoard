@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -42,6 +43,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -107,6 +109,7 @@ class AutoScannerService : AccessibilityService() {
     private val loopExecutor = Executors.newSingleThreadExecutor()
     private val loopHttpClient by lazy {
         OkHttpClient.Builder()
+            .protocols(listOf(Protocol.HTTP_1_1))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -521,15 +524,31 @@ class AutoScannerService : AccessibilityService() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            captureFullScreenBitmap { bmp ->
-                if (!isContinuousRunning || isPaused) {
-                    if (bmp != null && !bmp.isRecycled) bmp.recycle()
-                    return@captureFullScreenBitmap
+            val isLong = isLongQuestionDetected(root, nodes)
+            if (isLong) {
+                Log.d("AutoScannerService", "Soal panjang terdeteksi -> captureLongScreen()")
+                captureLongScreen(root) { stitchedBmp ->
+                    if (!isContinuousRunning || isPaused) {
+                        if (stitchedBmp != null && !stitchedBmp.isRecycled) stitchedBmp.recycle()
+                        return@captureLongScreen
+                    }
+                    if (stitchedBmp != null) {
+                        solveLoopWithGeminiScan(stitchedBmp, screenText, isLongScreen = true)
+                    } else {
+                        solveLoopWithTextFallback(screenText)
+                    }
                 }
-                if (bmp != null) {
-                    solveLoopWithGeminiScan(bmp, screenText)
-                } else {
-                    solveLoopWithTextFallback(screenText)
+            } else {
+                captureFullScreenBitmap { bmp ->
+                    if (!isContinuousRunning || isPaused) {
+                        if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                        return@captureFullScreenBitmap
+                    }
+                    if (bmp != null) {
+                        solveLoopWithGeminiScan(bmp, screenText, isLongScreen = false)
+                    } else {
+                        solveLoopWithTextFallback(screenText)
+                    }
                 }
             }
         } else {
@@ -619,11 +638,16 @@ class AutoScannerService : AccessibilityService() {
         })
     }
 
-    private fun solveLoopWithGeminiScan(bitmap: Bitmap, screenTextFallback: String) {
+    private fun solveLoopWithGeminiScan(
+        bitmap: Bitmap,
+        screenTextFallback: String,
+        isLongScreen: Boolean = false
+    ) {
         val currentStem = extractQuestionStem(screenTextFallback)
         loopExecutor.execute {
             val b64 = try {
-                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = 1280)
+                val maxSide = if (isLongScreen) 2560 else 1280
+                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = maxSide)
             } catch (_: Exception) {
                 ""
             } finally {
@@ -635,7 +659,12 @@ class AutoScannerService : AccessibilityService() {
                 return@execute
             }
 
-            val payload = AiRouterClient.buildGeminiScanPayload(b64)
+            val visionPrompt = if (isLongScreen) {
+                AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT
+            } else {
+                AiRouterClient.FULLSCREEN_VISION_SCAN_PROMPT
+            }
+            val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt)
             postToGeminiScanEndpoint(
                 payload = payload,
                 currentStem = currentStem,
@@ -1373,10 +1402,10 @@ class AutoScannerService : AccessibilityService() {
             onDone(false)
             return
         }
-        val dm = resources.displayMetrics
-        val x = (dm.widthPixels * 0.50f).coerceIn(1f, dm.widthPixels - 1f)
-        val startY = (dm.heightPixels * startYRatio).coerceIn(1f, dm.heightPixels - 1f)
-        val endY = (dm.heightPixels * endYRatio).coerceIn(1f, dm.heightPixels - 1f)
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val x = (screenWidth * 0.50f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+        val startY = (screenHeight * startYRatio).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        val endY = (screenHeight * endYRatio).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
 
         val path = Path().apply {
             moveTo(x, startY)
@@ -1742,6 +1771,166 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
 
     private fun emitStatus(msg: String) {
         mainHandler.post { onStatusMessageListener?.invoke(msg) }
+    }
+
+    private fun isLongQuestionDetected(
+        root: AccessibilityNodeInfo,
+        nodes: List<ScannedNode>
+    ): Boolean {
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val hasScrollable = findScrollableQuestionNode(root, screenWidth, screenHeight) != null
+        val hasTruncatedText = nodes.any { it.text.endsWith("...") || it.text.endsWith("…") }
+        val hasNextOrSubmit = hasBottomNavActionOnScreen(root, screenWidth, screenHeight)
+        return hasScrollable || hasTruncatedText || !hasNextOrSubmit
+    }
+
+    private fun findScrollableQuestionNode(
+        node: AccessibilityNodeInfo?,
+        screenWidth: Int,
+        screenHeight: Int
+    ): AccessibilityNodeInfo? {
+        if (node == null || isOwnPackageBlocked(node)) return null
+        if (node.isVisibleToUser) {
+            val canScroll = node.isScrollable ||
+                node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            if (canScroll) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() >= (screenWidth * 0.35f) && rect.height() >= (screenHeight * 0.20f)) {
+                    return node
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val found = findScrollableQuestionNode(node.getChild(i), screenWidth, screenHeight)
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun hasBottomNavActionOnScreen(
+        root: AccessibilityNodeInfo,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        val minCenterY = screenHeight * 0.80f
+        val minCenterX = screenWidth * 0.75f
+        val leftGuardX = screenWidth * 0.30f
+        val midMinX = screenWidth * 0.40f
+        val midMaxX = screenWidth * 0.60f
+
+        val clickableNodes = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        collectClickableNodes(root, clickableNodes)
+        val hasSpatialNext = clickableNodes.any { (node, rect) ->
+            val cx = rect.centerX().toFloat()
+            val cy = rect.centerY().toFloat()
+            node.isClickable &&
+                rect.width() > 12 &&
+                rect.height() > 12 &&
+                cx >= leftGuardX &&
+                !(cx in midMinX..midMaxX) &&
+                cy > minCenterY &&
+                cx > minCenterX
+        }
+        if (hasSpatialNext) return true
+
+        val nodes = collectNodesDeep(root)
+        return findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut", "kumpulkan")) != null
+    }
+
+    private fun captureLongScreen(
+        root: AccessibilityNodeInfo,
+        onResult: (Bitmap?) -> Unit
+    ) {
+        captureFullScreenBitmap { bitmapTop ->
+            if (!isContinuousRunning || isPaused) {
+                if (bitmapTop != null && !bitmapTop.isRecycled) bitmapTop.recycle()
+                onResult(null)
+                return@captureFullScreenBitmap
+            }
+            if (bitmapTop == null) {
+                onResult(null)
+                return@captureFullScreenBitmap
+            }
+
+            val currentRoot = rootInActiveWindow ?: root
+            val (screenWidth, screenHeight) = getScreenDimensions()
+            val scrollable = findScrollableQuestionNode(currentRoot, screenWidth, screenHeight)
+            val nodeScrolled = scrollable?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
+
+            val proceedAfterScroll: (Boolean) -> Unit = { usedNodeAction ->
+                mainHandler.postDelayed({
+                    if (!isContinuousRunning || isPaused) {
+                        if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                        onResult(null)
+                        return@postDelayed
+                    }
+                    captureFullScreenBitmap { bitmapBottom ->
+                        if (!isContinuousRunning || isPaused) {
+                            if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                            if (bitmapBottom != null && !bitmapBottom.isRecycled) bitmapBottom.recycle()
+                            onResult(null)
+                            return@captureFullScreenBitmap
+                        }
+                        if (bitmapBottom == null) {
+                            scrollBackToTop(usedNodeAction) {
+                                onResult(bitmapTop)
+                            }
+                            return@captureFullScreenBitmap
+                        }
+
+                        // Scroll kembali ke atas agar posisi soal rapi setelah kedua screenshot terambil
+                        scrollBackToTop(usedNodeAction) {
+                            loopExecutor.execute {
+                                val bitmapStitched = try {
+                                    stitchBitmapsVertically(bitmapTop, bitmapBottom)
+                                } catch (t: Throwable) {
+                                    Log.e("AutoScannerService", "Gagal gabung bitmap vertikal", t)
+                                    null
+                                } finally {
+                                    if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                                    if (!bitmapBottom.isRecycled) bitmapBottom.recycle()
+                                }
+                                mainHandler.post { onResult(bitmapStitched) }
+                            }
+                        }
+                    }
+                }, 2000L)
+            }
+
+            if (nodeScrolled) {
+                proceedAfterScroll(true)
+            } else {
+                dispatchVerticalSwipe(startYRatio = 0.80f, endYRatio = 0.20f) {
+                    proceedAfterScroll(false)
+                }
+            }
+        }
+    }
+
+    private fun scrollBackToTop(usedNodeAction: Boolean, onFinished: () -> Unit) {
+        val root = rootInActiveWindow
+        if (usedNodeAction && root != null) {
+            val (screenWidth, screenHeight) = getScreenDimensions()
+            val scrollable = findScrollableQuestionNode(root, screenWidth, screenHeight)
+            if (scrollable != null && scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
+                mainHandler.postDelayed(onFinished, RESTORE_SCROLL_DELAY_MS)
+                return
+            }
+        }
+        dispatchVerticalSwipe(startYRatio = 0.20f, endYRatio = 0.80f) {
+            mainHandler.postDelayed(onFinished, RESTORE_SCROLL_DELAY_MS)
+        }
+    }
+
+    private fun stitchBitmapsVertically(bitmapTop: Bitmap, bitmapBottom: Bitmap): Bitmap {
+        val width = maxOf(bitmapTop.width, bitmapBottom.width).coerceAtLeast(1)
+        val height = (bitmapTop.height + bitmapBottom.height).coerceAtLeast(1)
+        val bitmapStitched = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmapStitched)
+        canvas.drawBitmap(bitmapTop, 0f, 0f, null)
+        canvas.drawBitmap(bitmapBottom, 0f, bitmapTop.height.toFloat(), null)
+        return bitmapStitched
     }
 
     /**

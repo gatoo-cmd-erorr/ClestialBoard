@@ -693,7 +693,7 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
                 return@post
             }
 
-            if (triggerBubbleView != null && isBubbleShowing) {
+            if (isBubbleShowing) {
                 updateTriggerBubbleUi(isAutoSolveRunning)
                 return@post
             }
@@ -786,15 +786,31 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
             }
 
             try {
-                if (bubble.parent != null) {
-                    wm.removeView(bubble)
+                if (bubble.isAttachedToWindow || bubble.parent != null) {
+                    try {
+                        wm.removeView(bubble)
+                    } catch (_: Exception) {
+                    }
+                    isBubbleShowing = false
                 }
                 wm.addView(bubble, params)
-                triggerBubbleParams = params
                 isBubbleShowing = true
+                triggerBubbleParams = params
+                updateTriggerBubbleUi(isAutoSolveRunning)
+            } catch (e: IllegalStateException) {
+                Log.w("ClestialIME", "Trigger Bubble sudah terpasang di WindowManager", e)
+                isBubbleShowing = true
+                triggerBubbleParams = params
                 updateTriggerBubbleUi(isAutoSolveRunning)
             } catch (e: Exception) {
                 Log.e("ClestialIME", "Gagal menambahkan Trigger Bubble di layer IME, coba fallback overlay", e)
+                if (bubble.isAttachedToWindow || bubble.parent != null) {
+                    try {
+                        wm.removeView(bubble)
+                    } catch (_: Exception) {
+                    }
+                    isBubbleShowing = false
+                }
                 if (overlayType == WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG && canOverlay) {
                     try {
                         val fallbackParams = WindowManager.LayoutParams(
@@ -816,8 +832,8 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
                             y = 0
                         }
                         wm.addView(bubble, fallbackParams)
-                        triggerBubbleParams = fallbackParams
                         isBubbleShowing = true
+                        triggerBubbleParams = fallbackParams
                         updateTriggerBubbleUi(isAutoSolveRunning)
                         return@post
                     } catch (_: Exception) {
@@ -833,7 +849,7 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
             triggerBubbleView?.let { view ->
                 val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)
                 try {
-                    if (view.parent != null) {
+                    if (view.isAttachedToWindow || view.parent != null) {
                         wm?.removeView(view)
                     }
                 } catch (_: Exception) {

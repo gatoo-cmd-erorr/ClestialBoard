@@ -28,6 +28,9 @@ object AiRouterClient {
     const val FULLSCREEN_VISION_SCAN_PROMPT =
         "Baca soal dan paragraf panjang dari gambar full screen ini, abaikan tombol navigasi. Jawab soal dengan format [KUNCI] X"
 
+    const val LONG_SCREEN_VISION_SCAN_PROMPT =
+        "Baca seluruh soal dari gambar yang digabung ini. Jawab dengan format [KUNCI] X."
+
     data class ConfigSummary(
         val endpoint: String,
         val apiKey: String,
