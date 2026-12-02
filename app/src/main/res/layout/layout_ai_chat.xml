@@ -178,6 +178,7 @@
             android:scaleType="fitCenter"
             android:src="@drawable/ic_kb_mode_image"
             android:tint="@color/inv"
+            android:visibility="gone"
             app:tint="@color/inv" />
 
         <EditText

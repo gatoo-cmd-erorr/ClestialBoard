@@ -28,7 +28,7 @@
         android:paddingTop="8dp"
         android:paddingBottom="8dp">
 
-        <!-- 1. 🔍 Kotak Seleksi Soal (Circle to Search / Crop Real-time) -->
+        <!-- 1. 🔍 Kotak Seleksi Soal (Dinonaktifkan - Vision dihapus) -->
         <ImageButton
             android:id="@+id/btnDockCrop"
             android:layout_width="44dp"
@@ -37,7 +37,8 @@
             android:contentDescription="Kotak Seleksi Soal (Circle Search)"
             android:padding="10dp"
             android:scaleType="fitCenter"
-            android:src="@drawable/ic_kb_search" />
+            android:src="@drawable/ic_kb_search"
+            android:visibility="gone" />
 
         <!-- 2. ✨ Tanya AI (ChatGPT) -->
         <ImageButton
@@ -51,7 +52,7 @@
             android:scaleType="fitCenter"
             android:src="@drawable/ic_kb_ai" />
 
-        <!-- 2b. 📷 Scan Layar -> AI Web (Gemini) -->
+        <!-- 2b. 📷 Scan Layar -> AI Web (Dinonaktifkan - Vision dihapus) -->
         <ImageButton
             android:id="@+id/btnDockScanChat"
             android:layout_width="44dp"
@@ -61,7 +62,8 @@
             android:contentDescription="Scan Layar ke AI Web"
             android:padding="10dp"
             android:scaleType="fitCenter"
-            android:src="@drawable/ic_kb_mode_image" />
+            android:src="@drawable/ic_kb_mode_image"
+            android:visibility="gone" />
 
         <!-- 3. 🌐 Google Web Melayang -->
         <ImageButton

@@ -53,18 +53,6 @@ import com.clestial.keyboard.math.OfflineMathAssistant
 import com.clestial.keyboard.math.ScientificCalculator
 import com.clestial.keyboard.math.SolveResult
 import com.clestial.keyboard.floating.FloatingMenuManager
-import com.clestial.keyboard.floating.ScreenOcrProcessor
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
-import org.json.JSONObject
-import java.io.IOException
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -384,14 +372,6 @@ class ClestialKeyboardView(context: Context) : View(context) {
     private var statusBlinkAnimator: ObjectAnimator? = null
     private var isAutoSolveReceiverRegistered = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val kbScanExecutor = Executors.newSingleThreadExecutor()
-    private val kbScanHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
-    }
     private val autoSolveReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action != AutoScannerService.ACTION_AUTO_SOLVE_UPDATE) return
@@ -848,7 +828,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         5 -> R.drawable.ic_kb_java
         6 -> R.drawable.ic_kb_ai
         7 -> R.drawable.ic_kb_math
-        8 -> R.drawable.ic_kb_mode_image
+        8 -> null
         else -> null
     }
 
@@ -897,9 +877,10 @@ class ClestialKeyboardView(context: Context) : View(context) {
             kbAiPanelRoot?.visibility = View.GONE
         }
 
-        // Tombol Scan Layar: selalu pindai layar baru ke Gemini
-        panelRoot.findViewById<View>(R.id.btnKbScanScreen)?.setOnClickListener {
-            runFreshScanToKeyboardPanel()
+        // Tombol Scan Layar (Vision) disembunyikan dan dinonaktifkan
+        panelRoot.findViewById<View>(R.id.btnKbScanScreen)?.apply {
+            visibility = View.GONE
+            setOnClickListener(null)
         }
 
         // Tombol Start / Stop Auto Solve
@@ -929,7 +910,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
                 tvKbAiResult?.text = prev
             } else {
                 setPanelScanning(false)
-                tvKbAiResult?.text = "Riwayat kosong. Ketuk Scan Layar untuk memindai."
+                tvKbAiResult?.text = "Riwayat kosong."
             }
         }
 
@@ -1019,120 +1000,8 @@ class ClestialKeyboardView(context: Context) : View(context) {
     private fun runFreshScanToKeyboardPanel() {
         val root = kbAiPanelRoot ?: return
         root.visibility = View.VISIBLE
-        setPanelScanning(true, "Memindai...")
-        tvKbAiResult?.text = "Mengambil tangkapan layar..."
-
-        val service = AutoScannerService.instance
-        if (service == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            setPanelScanning(false)
-            tvKbAiResult?.text = "Aktifkan Aksesibilitas Clestial (Android 11+) untuk Scan Layar."
-            return
-        }
-
-        service.captureFullScreenBitmap { bitmap ->
-            if (bitmap == null) {
-                mainHandler.post {
-                    setPanelScanning(false)
-                    tvKbAiResult?.text = "Gagal memindai, coba lagi"
-                    Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                }
-                return@captureFullScreenBitmap
-            }
-
-            kbScanExecutor.execute {
-                val base64Jpeg = try {
-                    ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = 1280)
-                } catch (_: Exception) {
-                    ""
-                } finally {
-                    if (!bitmap.isRecycled) bitmap.recycle()
-                }
-
-                if (base64Jpeg.isBlank()) {
-                    mainHandler.post {
-                        setPanelScanning(false)
-                        tvKbAiResult?.text = "Gagal memindai, coba lagi"
-                        Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                    }
-                    return@execute
-                }
-
-                val jsonPayload = JSONObject().apply {
-                    put("image", base64Jpeg)
-                }.toString()
-                val reqBuilder = Request.Builder()
-                    .url("https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan")
-                    .post(jsonPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-
-                val jwt = prefs.licenseJwtToken.trim()
-                if (jwt.isNotEmpty()) {
-                    reqBuilder.header("Authorization", "Bearer $jwt")
-                }
-
-                kbScanHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-                    override fun onFailure(call: Call, e: IOException) {
-                        Log.e("KeyboardAiScan", "Gagal memindai, coba lagi", e)
-                        mainHandler.post {
-                            setPanelScanning(false)
-                            tvKbAiResult?.text = "Gagal memindai, coba lagi"
-                            Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-
-                    override fun onResponse(call: Call, response: Response) {
-                        val rawBody = response.use { res -> res.body?.string().orEmpty() }
-                        val ok = response.isSuccessful
-                        if (!ok) {
-                            Log.e("KeyboardAiScan", "Gagal memindai HTTP ${response.code}: ${rawBody.take(250)}")
-                            mainHandler.post {
-                                setPanelScanning(false)
-                                tvKbAiResult?.text = "Gagal memindai, coba lagi"
-                                Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                            }
-                            return
-                        }
-
-                        val rawText = try {
-                            val trimmed = rawBody.trim()
-                            if (trimmed.startsWith("{")) {
-                                val obj = JSONObject(trimmed)
-                                obj.optString("text", "").trim().ifEmpty {
-                                    obj.optJSONArray("candidates")
-                                        ?.optJSONObject(0)
-                                        ?.optJSONObject("content")
-                                        ?.optJSONArray("parts")
-                                        ?.optJSONObject(0)
-                                        ?.optString("text", "")
-                                        ?.trim()
-                                        .orEmpty()
-                                }
-                            } else {
-                                trimmed
-                            }
-                        } catch (_: Exception) {
-                            rawBody.trim()
-                        }
-
-                        val formatted = if (rawText.isNotBlank()) {
-                            AiRouterClient.formatGeminiScanOutput(rawText)
-                        } else {
-                            ""
-                        }
-
-                        mainHandler.post {
-                            setPanelScanning(false)
-                            if (formatted.isNotBlank()) {
-                                aiScanHistory.add(formatted)
-                                tvKbAiResult?.text = formatted
-                            } else {
-                                tvKbAiResult?.text = "Gagal memindai, coba lagi"
-                                Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                })
-            }
-        }
+        setPanelScanning(false)
+        tvKbAiResult?.text = "Mode Vision/Screenshot dinonaktifkan. Gunakan Auto Solve (teks)."
     }
 
     /** Tiga kotak saran dipisah garis tipis. Saran terbaik di tengah, seperti Gboard. */

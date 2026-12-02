@@ -52,6 +52,7 @@ import android.widget.Toast
 import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.FileProvider
+import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.R
 import com.clestial.keyboard.autoanswer.AbcdSolutionResult
@@ -207,20 +208,11 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     }
 
     private fun launchFullScreenMediaProjection() {
-        val captureIntent = Intent(context, ScreenCaptureActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-            putExtra(ScreenCaptureActivity.EXTRA_FULLSCREEN_AI_CHAT, true)
-        }
-        context.startActivity(captureIntent)
+        Toast.makeText(context, "Fitur Scan Screenshot/Vision dinonaktifkan", Toast.LENGTH_SHORT).show()
     }
 
     private fun openAiChatAndScanScreen() {
-        cancelAutoSolveOverlay(returnToMenu = false)
-        hidePopupInternal(restoreBubble = false)
-        hideDock()
-        hideSelectionBox()
-        hideBubble()
-        aiChatController.scanScreenToChat()
+        openAiChatOnly()
     }
 
     private fun openAiChatOnly() {
@@ -661,52 +653,9 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         }
 
         btnCropConfirm.setOnClickListener {
-            val location = IntArray(2)
-            boxFrame.getLocationOnScreen(location)
-            val cropX = location[0]
-            val cropY = location[1]
-            val cropW = boxFrame.width
-            val cropH = boxFrame.height
-
             removeSelectionBoxOverlay()
-
-            fun launchMediaProjection() {
-                val captureIntent = Intent(context, ScreenCaptureActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    putExtra(ScreenCaptureActivity.EXTRA_CROP_X, cropX)
-                    putExtra(ScreenCaptureActivity.EXTRA_CROP_Y, cropY)
-                    putExtra(ScreenCaptureActivity.EXTRA_CROP_W, cropW)
-                    putExtra(ScreenCaptureActivity.EXTRA_CROP_H, cropH)
-                }
-                context.startActivity(captureIntent)
-            }
-
-            val accService = AutoScannerService.instance
-            if (accService != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                accService.captureRegionSilentBitmap(cropX, cropY, cropW, cropH) { cropped ->
-                    mainHandler.post {
-                        if (cropped != null) {
-                            analyzeCroppedBitmapWith9Router(cropped)
-                        } else if (accService.isScreenPinned()) {
-                            accService.simulateUnpinGesture {
-                                mainHandler.postDelayed({ launchMediaProjection() }, 1000L)
-                            }
-                        } else {
-                            launchMediaProjection()
-                        }
-                    }
-                }
-            } else if (accService != null && accService.isScreenPinned()) {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                    Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
-                } else {
-                    accService.simulateUnpinGesture {
-                        mainHandler.postDelayed({ launchMediaProjection() }, 1000L)
-                    }
-                }
-            } else {
-                launchMediaProjection()
-            }
+            Toast.makeText(context, "Fitur Scan Screenshot/Vision dinonaktifkan", Toast.LENGTH_SHORT).show()
+            showBubble()
         }
 
         selectionBoxView = boxRoot
@@ -855,11 +804,41 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         popup.setOnTouchListener { v, event ->
             if (event.action == MotionEvent.ACTION_OUTSIDE) {
-                imm.hideSoftInputFromWindow(v.windowToken, 0)
+                val isDummyFocused = popup.findFocus()?.id == R.id.etDummyIme
+                if (!isDummyFocused) {
+                    imm.hideSoftInputFromWindow(v.windowToken, 0)
+                }
                 setPopupFocusable(false)
             }
             false
         }
+
+        val btnDummyImeTrigger = popup.findViewById<View>(R.id.btnDummyImeTrigger)
+        val etDummyIme = popup.findViewById<EditText>(R.id.etDummyIme)
+        fun triggerDummyKeyboardPopup() {
+            val targetEdit = etDummyIme ?: return
+            targetEdit.isFocusable = true
+            targetEdit.isFocusableInTouchMode = true
+            setPopupFocusable(true)
+            targetEdit.requestFocus()
+            mainHandler.postDelayed({
+                setPopupFocusable(true)
+                targetEdit.requestFocus()
+                imm.showSoftInput(targetEdit, InputMethodManager.SHOW_FORCED)
+                ClestialIME.instance?.forceShowKeyboard()
+                if (ClestialIME.instance == null) {
+                    @Suppress("DEPRECATION")
+                    imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+                }
+            }, 120L)
+        }
+        etDummyIme?.setOnClickListener { triggerDummyKeyboardPopup() }
+        etDummyIme?.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                setPopupFocusable(true)
+            }
+        }
+        btnDummyImeTrigger?.setOnClickListener { triggerDummyKeyboardPopup() }
 
         fun enableOverlayTyping(et: EditText, trackAsMathField: Boolean = false) {
             et.isFocusable = true

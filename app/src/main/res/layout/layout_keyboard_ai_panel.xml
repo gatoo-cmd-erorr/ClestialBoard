@@ -47,7 +47,8 @@
             android:textAllCaps="false"
             android:textColor="#D1A3FF"
             android:textSize="11sp"
-            android:textStyle="bold" />
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnKbAutoSolve"
@@ -132,7 +133,7 @@
                     android:layout_weight="1"
                     android:fontFamily="sans-serif"
                     android:lineSpacingExtra="2dp"
-                    android:text="Siap. Ketuk Scan Layar atau Auto Solve."
+                    android:text="Siap. Ketuk Auto Solve."
                     android:textColor="#F8FAFC"
                     android:textIsSelectable="true"
                     android:textSize="12sp" />

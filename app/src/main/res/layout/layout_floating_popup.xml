@@ -54,6 +54,40 @@
             android:src="@drawable/ic_kb_close" />
     </LinearLayout>
 
+    <!-- Pemancing Keyboard: Dummy input focusable 1dp + tombol "Ketik Disini" -->
+    <LinearLayout
+        android:id="@+id/btnDummyImeTrigger"
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_floating_pill"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:paddingHorizontal="10dp">
+
+        <EditText
+            android:id="@+id/etDummyIme"
+            android:layout_width="1dp"
+            android:layout_height="1dp"
+            android:background="@android:color/transparent"
+            android:cursorVisible="false"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:imeOptions="flagNoExtractUi"
+            android:inputType="text"
+            android:textColor="@android:color/transparent" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="⌨️ Ketik Disini (Pancing Keyboard)"
+            android:textColor="#D1A3FF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!-- Menu List Utama Gaya Flipper Zero -->
     <LinearLayout
         android:id="@+id/panelFlipperMenu"
@@ -216,7 +250,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Card 3: Circle Search -->
+        <!-- Card 3: Circle Search (Disembunyikan - Vision dihapus) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardMenuCircleSearch"
             android:layout_width="match_parent"
@@ -224,6 +258,7 @@
             android:layout_marginBottom="8dp"
             android:clickable="true"
             android:focusable="true"
+            android:visibility="gone"
             app:cardBackgroundColor="#1E1E24"
             app:cardCornerRadius="16dp"
             app:cardElevation="0dp"
@@ -361,7 +396,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Card 5: Scan Layar -> AI Web (Gemini) -->
+        <!-- Card 5: Scan Layar -> AI Web (Disembunyikan - Vision dihapus) -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardMenuScanLayar"
             android:layout_width="match_parent"
@@ -369,6 +404,7 @@
             android:layout_marginBottom="8dp"
             android:clickable="true"
             android:focusable="true"
+            android:visibility="gone"
             app:cardBackgroundColor="#1E1E24"
             app:cardCornerRadius="16dp"
             app:cardElevation="0dp"

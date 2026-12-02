@@ -10,8 +10,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
-import android.graphics.Bitmap
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -25,7 +23,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -35,9 +32,10 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
+import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
-import com.clestial.keyboard.floating.ScreenOcrProcessor
 import com.clestial.keyboard.math.AiRouterClient
 import okhttp3.Call
 import okhttp3.Callback
@@ -47,6 +45,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.util.Locale
@@ -76,17 +75,52 @@ class AutoScannerService : AccessibilityService() {
         const val EXTRA_ANSWER_TEXT = "extra_answer_text"
         const val EXTRA_IS_RUNNING = "extra_is_running"
 
-        private const val GEMINI_SCAN_URL = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
         private const val MAX_SCROLL_STEPS = 4
         private const val SCROLL_SETTLE_DELAY_MS = 450L
         private const val RESTORE_SCROLL_DELAY_MS = 320L
+        private const val EDIT_TEXT_FOCUS_DELAY_MS = 650L
         private const val AUTO_DEBOUNCE_MS = 1800L
         private const val PIN_BYPASS_COOLDOWN_MS = 2500L
     }
 
     private lateinit var prefs: Prefs
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
     private var immersiveOverlayView: View? = null
+
+    // Trigger Bubble melayang di AccessibilityService (Flags 100% sama dengan Pop-up Navigasi)
+    private var triggerBubbleView: View? = null
+    private var triggerBubbleParams: WindowManager.LayoutParams? = null
+    private var isBubbleShowing = false
+    @Volatile
+    private var isBubbleSuppressedForIme = false
+    private val restoreBubbleWatchdog = Runnable {
+        if (isBubbleSuppressedForIme && ClestialIME.instance?.isInputViewShown != true) {
+            setTriggerBubbleSuppressedForIme(false)
+        }
+    }
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    private var lastObservedMusicVolume = -1
+    private var isVolumeObserverRegistered = false
+    private val volumeObserver = object : ContentObserver(mainHandler) {
+        override fun onChange(selfChange: Boolean, uri: Uri?) {
+            super.onChange(selfChange, uri)
+            val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val isVolumeUri = uri?.toString()?.contains("volume", ignoreCase = true) == true
+            if (!isVolumeUri && currentVolume == lastObservedMusicVolume) return
+            lastObservedMusicVolume = currentVolume
+
+            if (currentVolume > 0) {
+                hideTriggerBubble()
+                stopAutoSolveLoop()
+                Toast.makeText(this@AutoScannerService, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
+            } else {
+                showTriggerBubble()
+            }
+        }
+    }
 
     var isPaused: Boolean = false
     private var lastQuestionText: String = ""
@@ -139,6 +173,7 @@ class AutoScannerService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         prefs = Prefs(this)
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val info = serviceInfo
         if (info != null) {
             info.flags = 0
@@ -147,6 +182,8 @@ class AutoScannerService : AccessibilityService() {
         if (prefs.hideNavigationEnabled) {
             setImmersiveMode(true)
         }
+        registerVolumeObserver()
+        mainHandler.postDelayed({ showTriggerBubble() }, 300L)
         try {
             androidx.core.content.ContextCompat.registerReceiver(
                 this,
@@ -349,6 +386,8 @@ class AutoScannerService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        unregisterVolumeObserver()
+        hideTriggerBubble()
         setImmersiveMode(false)
         return super.onUnbind(intent)
     }
@@ -358,6 +397,8 @@ class AutoScannerService : AccessibilityService() {
             unregisterReceiver(debugTriggerReceiver)
         } catch (_: Exception) {
         }
+        unregisterVolumeObserver()
+        hideTriggerBubble()
         stopGeneration()
         setImmersiveMode(false)
         mainHandler.removeCallbacksAndMessages(null)
@@ -456,12 +497,14 @@ class AutoScannerService : AccessibilityService() {
         isScanningOrAnswering = false
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingLoopRunnable = null
+        updateTriggerBubbleUi(isRunning = true)
         broadcastAutoSolveState(status = "Auto-Solving...", answerText = null, isRunning = true)
         runAutoSolveLoopStep()
     }
 
     fun stopAutoSolveLoop() {
         stopGeneration()
+        updateTriggerBubbleUi(isRunning = false)
         broadcastAutoSolveState(status = "Dihentikan", answerText = null, isRunning = false)
     }
 
@@ -472,9 +515,11 @@ class AutoScannerService : AccessibilityService() {
         pendingClickRunnable = null
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingLoopRunnable = null
+        setTriggerBubbleSuppressedForIme(false)
     }
 
     private fun broadcastAutoSolveState(status: String, answerText: String?, isRunning: Boolean) {
+        updateTriggerBubbleUi(isRunning)
         mainHandler.post {
             val intent = Intent(ACTION_AUTO_SOLVE_UPDATE).apply {
                 setPackage(packageName)
@@ -498,15 +543,11 @@ class AutoScannerService : AccessibilityService() {
 
         val nodes = collectNodesDeep(root)
         val screenText = nodes.joinToString("\n") { it.text }.trim()
-        val (screenWidth, screenHeight) = getScreenDimensions()
-        val hasLargeImage = hasLargeImageView(root, screenWidth, screenHeight)
-        val forceVision = hasLargeImage || screenText.length < 20
         val currentStem = extractQuestionStem(screenText)
-        Log.d("AutoScannerService", "LoopStep nodes=${nodes.size}, textLen=${screenText.length}, largeImg=$hasLargeImage, forceVision=$forceVision")
+        Log.d("AutoScannerService", "LoopStep (Text-Only) nodes=${nodes.size}, textLen=${screenText.length}")
 
-        // Pengaman Resume State: Abaikan teks statis pendek (<20) atau soal bergambar (wajib Vision)
-        if (!forceVision &&
-            currentStem.length >= 20 &&
+        // Pengaman Resume State: Abaikan teks statis pendek (<20)
+        if (currentStem.length >= 20 &&
             (currentStem == lastQuestionText || currentStem == lastQuestionStem)
         ) {
             Log.d("AutoScannerService", "Resume: Soal ini barusan dijawab ($currentStem). Langsung cari tombol Next.")
@@ -523,41 +564,22 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val isLong = isLongQuestionDetected(root, nodes)
-            if (isLong) {
-                Log.d("AutoScannerService", "Soal panjang terdeteksi -> captureLongScreen()")
-                captureLongScreen(root) { stitchedBmp ->
-                    if (!isContinuousRunning || isPaused) {
-                        if (stitchedBmp != null && !stitchedBmp.isRecycled) stitchedBmp.recycle()
-                        return@captureLongScreen
-                    }
-                    if (stitchedBmp != null) {
-                        solveLoopWithGeminiScan(stitchedBmp, screenText, isLongScreen = true)
-                    } else {
-                        solveLoopWithTextFallback(screenText)
-                    }
-                }
-            } else {
-                captureFullScreenBitmap { bmp ->
-                    if (!isContinuousRunning || isPaused) {
-                        if (bmp != null && !bmp.isRecycled) bmp.recycle()
-                        return@captureFullScreenBitmap
-                    }
-                    if (bmp != null) {
-                        solveLoopWithGeminiScan(bmp, screenText, isLongScreen = false)
-                    } else {
-                        solveLoopWithTextFallback(screenText)
-                    }
+        val initialParsed = extractQuestionAndOptions(nodes, screenText)
+        if (needsFallbackScroll(nodes, initialParsed.first)) {
+            val stitchedTexts = LinkedHashSet<String>()
+            nodes.forEach { stitchedTexts.add(it.text) }
+            performFallbackScrollAndStitch(
+                stitchedTexts = stitchedTexts,
+                scrollHistory = ArrayList(),
+                step = 0
+            ) { finalText, scrollHistory ->
+                restoreScrollPosition(scrollHistory) {
+                    if (!isContinuousRunning || isPaused) return@restoreScrollPosition
+                    solveLoopWithTextApi(finalText)
                 }
             }
         } else {
-            if (isScreenPinned()) {
-                mainHandler.post {
-                    Toast.makeText(this, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_SHORT).show()
-                }
-            }
-            solveLoopWithTextFallback(screenText)
+            solveLoopWithTextApi(screenText)
         }
     }
 
@@ -568,30 +590,50 @@ class AutoScannerService : AccessibilityService() {
         broadcastAutoSolveState(statusMessage, statusMessage, false)
     }
 
-    private fun postToGeminiScanEndpoint(
-        payload: String,
-        currentStem: String,
-        screenTextFallback: String,
-        allowTextFallbackOnError: Boolean
-    ) {
+    private fun solveLoopWithTextApi(screenText: String) {
+        if (!isContinuousRunning || isPaused) return
+        val cleanText = screenText.trim()
+        if (cleanText.length < 5) {
+            stopLoopWithError("Teks soal tidak terbaca di layar")
+            return
+        }
+        val currentStem = extractQuestionStem(cleanText)
+        val endpoint = AiRouterClient.resolveChatCompletionsEndpoint(prefs.chatGptEndpoint)
+        val apiKey = AiRouterClient.resolveEffectiveApiKey(prefs)
+        val model = prefs.chatGptModel.trim().ifEmpty { Prefs.DEFAULT_CHATGPT_MODEL }
+
+        val userPrompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${cleanText.take(2500)}"
+        val payload = JSONObject().apply {
+            put("model", model)
+            put("stream", false)
+            put("temperature", 0.2)
+            put("max_tokens", 350)
+            put("messages", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", "Kamu asisten pengolah soal ujian. Jawab HANYA sesuai format [TIPE: ...] dan [KUNCI] ... | ...")
+                })
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", userPrompt)
+                })
+            })
+        }.toString()
+
         val reqBuilder = Request.Builder()
-            .url(GEMINI_SCAN_URL)
+            .url(endpoint)
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-        val jwt = prefs.licenseJwtToken.trim()
-        if (jwt.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $jwt")
+            .header("Accept", "application/json")
+        if (apiKey.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $apiKey")
         }
 
         loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                Log.e("AutoSolveLoop", "Scan Gemini gagal", e)
+                Log.e("AutoSolveLoop", "Chat API gagal", e)
                 mainHandler.post {
                     if (!isContinuousRunning || isPaused) return@post
-                    if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
-                        solveLoopWithTextFallback(screenTextFallback)
-                    } else {
-                        stopLoopWithError("Gagal koneksi API Gemini: ${e.message ?: "Timeout"}")
-                    }
+                    stopLoopWithError("Gagal koneksi API Chat: ${e.message ?: "Timeout"}")
                 }
             }
 
@@ -602,30 +644,22 @@ class AutoScannerService : AccessibilityService() {
                 mainHandler.post {
                     if (!isContinuousRunning || isPaused) return@post
                     if (!ok || body.isBlank()) {
-                        if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
-                            solveLoopWithTextFallback(screenTextFallback)
-                        } else {
-                            val errMsg = try {
-                                JSONObject(body).optString("error", "HTTP $code")
-                            } catch (_: Exception) {
-                                "HTTP $code"
-                            }
-                            stopLoopWithError("Error API Gemini ($errMsg)")
+                        val errMsg = try {
+                            JSONObject(body).optString("error", "HTTP $code")
+                        } catch (_: Exception) {
+                            "HTTP $code"
                         }
+                        stopLoopWithError("Error API Chat ($errMsg)")
                         return@post
                     }
+
                     val extracted = try {
-                        val t = body.trim()
-                        if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                        AiRouterClient.parseChatCompletionBody(body).text
                     } catch (_: Exception) {
-                        body.trim()
+                        ""
                     }
                     if (extracted.isBlank()) {
-                        if (allowTextFallbackOnError && screenTextFallback.length >= 5) {
-                            solveLoopWithTextFallback(screenTextFallback)
-                        } else {
-                            stopLoopWithError("Respons API Gemini kosong")
-                        }
+                        stopLoopWithError("Respons API Chat kosong")
                     } else {
                         if (currentStem.length >= 20) {
                             lastQuestionText = currentStem
@@ -636,63 +670,6 @@ class AutoScannerService : AccessibilityService() {
                 }
             }
         })
-    }
-
-    private fun solveLoopWithGeminiScan(
-        bitmap: Bitmap,
-        screenTextFallback: String,
-        isLongScreen: Boolean = false
-    ) {
-        val currentStem = extractQuestionStem(screenTextFallback)
-        loopExecutor.execute {
-            val b64 = try {
-                val maxSide = if (isLongScreen) 2560 else 1280
-                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 60, maxSide = maxSide)
-            } catch (_: Exception) {
-                ""
-            } finally {
-                if (!bitmap.isRecycled) bitmap.recycle()
-            }
-
-            if (b64.isBlank()) {
-                mainHandler.post { solveLoopWithTextFallback(screenTextFallback) }
-                return@execute
-            }
-
-            val visionPrompt = if (isLongScreen) {
-                AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT
-            } else {
-                AiRouterClient.FULLSCREEN_VISION_SCAN_PROMPT
-            }
-            val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt)
-            postToGeminiScanEndpoint(
-                payload = payload,
-                currentStem = currentStem,
-                screenTextFallback = screenTextFallback,
-                allowTextFallbackOnError = true
-            )
-        }
-    }
-
-    private fun solveLoopWithTextFallback(screenText: String) {
-        if (!isContinuousRunning || isPaused) return
-        if (screenText.length < 5) {
-            stopLoopWithError("Teks soal tidak terbaca di layar")
-            return
-        }
-        val currentStem = extractQuestionStem(screenText)
-        val prompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${screenText.take(1800)}"
-        val payload = JSONObject().apply {
-            put("text", screenText.take(1800))
-            put("prompt", prompt)
-        }.toString()
-
-        postToGeminiScanEndpoint(
-            payload = payload,
-            currentStem = currentStem,
-            screenTextFallback = "",
-            allowTextFallbackOnError = false
-        )
     }
 
     private fun handleLoopAiReply(formattedReply: String) {
@@ -713,8 +690,9 @@ class AutoScannerService : AccessibilityService() {
             AiRouterClient.ExamQuestionType.ISIAN -> {
                 val editableNode = findEditableNode(root)
                 if (editableNode != null) {
-                    fillEditableNodeSafely(editableNode, parsed.essayText)
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    fillEditableNodeSafely(editableNode, parsed.essayText) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    }
                 } else {
                     abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                 }
@@ -752,8 +730,9 @@ class AutoScannerService : AccessibilityService() {
             AiRouterClient.ExamQuestionType.PG -> {
                 val editableNode = findEditableNode(root)
                 if (editableNode != null && !hasChoiceWidgets(root)) {
-                    fillEditableNodeSafely(editableNode, parsed.essayText)
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    fillEditableNodeSafely(editableNode, parsed.essayText) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    }
                     return
                 }
                 val singleLetter = parsed.letters.firstOrNull()
@@ -1029,9 +1008,26 @@ class AutoScannerService : AccessibilityService() {
         return null
     }
 
-    private fun fillEditableNodeSafely(node: AccessibilityNodeInfo, answerText: String) {
-        val clean = answerText.trim()
-        if (clean.isEmpty()) return
+    private fun forceShowImeForEditableField() {
+        try {
+            setTriggerBubbleSuppressedForIme(true)
+            ClestialIME.instance?.forceShowKeyboard()
+
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            val imeView = ClestialIME.instance?.window?.window?.decorView ?: immersiveOverlayView
+            if (imeView != null) {
+                imm.showSoftInput(imeView, InputMethodManager.SHOW_FORCED)
+            }
+            if (ClestialIME.instance == null) {
+                @Suppress("DEPRECATION")
+                imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+            }
+        } catch (e: Exception) {
+            Log.w("AutoScannerService", "Gagal memaksa keyboard muncul untuk kolom isian", e)
+        }
+    }
+
+    private fun performSetTextOrPaste(node: AccessibilityNodeInfo, cleanText: String) {
         try {
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         } catch (_: Exception) {
@@ -1039,19 +1035,81 @@ class AutoScannerService : AccessibilityService() {
         var setOk = false
         try {
             val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clean)
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
             }
             setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         } catch (_: Exception) {
             setOk = false
         }
         if (!setOk) {
+            var pasteOk = false
             try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Jawaban Uraian", clean))
-                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                cm.setPrimaryClip(ClipData.newPlainText("Jawaban Uraian", cleanText))
+                pasteOk = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             } catch (_: Exception) {
+                pasteOk = false
             }
+            if (!pasteOk) {
+                ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
+            }
+        }
+    }
+
+    private fun fillEditableNodeSafely(
+        node: AccessibilityNodeInfo,
+        answerText: String,
+        onComplete: () -> Unit
+    ) {
+        val clean = answerText.trim()
+        if (clean.isEmpty()) {
+            onComplete()
+            return
+        }
+
+        // Sembunyikan Trigger Bubble sementara agar tidak menghalangi fokus window sistem saat keyboard naik
+        setTriggerBubbleSuppressedForIme(true)
+
+        val scheduleFocusAndFill: () -> Unit = {
+            if (!isContinuousRunning || isPaused) {
+                setTriggerBubbleSuppressedForIme(false)
+            } else {
+                // Paksa keyboard IME muncul sebelum jeda kursor + pengisian teks
+                forceShowImeForEditableField()
+                pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
+                val focusAndPasteRunnable = Runnable {
+                    pendingClickRunnable = null
+                    if (!isContinuousRunning || isPaused) {
+                        setTriggerBubbleSuppressedForIme(false)
+                        return@Runnable
+                    }
+                    val targetNode = try {
+                        if (node.refresh()) node else (rootInActiveWindow?.let { findEditableNode(it) } ?: node)
+                    } catch (_: Exception) {
+                        node
+                    }
+                    performSetTextOrPaste(targetNode, clean)
+                    mainHandler.postDelayed({
+                        setTriggerBubbleSuppressedForIme(false)
+                    }, 350L)
+                    onComplete()
+                }
+                pendingClickRunnable = focusAndPasteRunnable
+                // Tunggu 650ms agar kursor berkedip dan WebView siap menerima ACTION_FOCUS & paste
+                mainHandler.postDelayed(focusAndPasteRunnable, EDIT_TEXT_FOCUS_DELAY_MS)
+            }
+        }
+
+        val rect = resolveTapBounds(node)
+        if (rect != null) {
+            val (screenWidth, screenHeight) = getScreenDimensions()
+            val tapX = rect.centerX().toFloat().coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+            val tapY = rect.centerY().toFloat().coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+            dispatchTapGesture(tapX, tapY, 60L) {
+                scheduleFocusAndFill()
+            }
+        } else {
+            scheduleFocusAndFill()
         }
     }
 
@@ -1487,11 +1545,8 @@ class AutoScannerService : AccessibilityService() {
         }
 
         val stemKey = parsedQuestion?.questionText ?: cleanText
-        val rootNow = rootInActiveWindow
-        val (sw, sh) = getScreenDimensions()
-        val forceVisualScan = (rootNow != null && hasLargeImageView(rootNow, sw, sh)) || cleanText.length < 20
-        // Pengaman Resume State: Abaikan teks statis/pendek (<20) atau layar dengan ImageView besar
-        if (!forceVisualScan &&
+        // Pengaman Resume State berbasis teks murni (abaikan teks sangat pendek <20)
+        if (cleanText.length >= 20 &&
             stemKey.length >= 20 &&
             (stemKey == lastQuestionStem || stemKey == lastQuestionText)
         ) {
@@ -1773,277 +1828,243 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         mainHandler.post { onStatusMessageListener?.invoke(msg) }
     }
 
-    private fun isLongQuestionDetected(
-        root: AccessibilityNodeInfo,
-        nodes: List<ScannedNode>
-    ): Boolean {
-        val (screenWidth, screenHeight) = getScreenDimensions()
-        val hasScrollable = findScrollableQuestionNode(root, screenWidth, screenHeight) != null
-        val hasTruncatedText = nodes.any { it.text.endsWith("...") || it.text.endsWith("…") }
-        val hasNextOrSubmit = hasBottomNavActionOnScreen(root, screenWidth, screenHeight)
-        return hasScrollable || hasTruncatedText || !hasNextOrSubmit
+    // =========================================================================
+    // Trigger Bubble di WindowManager AccessibilityService (Flags 100% sama Pop-up Navigasi)
+    // =========================================================================
+    private inline fun runOnMain(crossinline block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { block() }
+        }
     }
 
-    private fun findScrollableQuestionNode(
-        node: AccessibilityNodeInfo?,
-        screenWidth: Int,
-        screenHeight: Int
-    ): AccessibilityNodeInfo? {
-        if (node == null || isOwnPackageBlocked(node)) return null
-        if (node.isVisibleToUser) {
-            val canScroll = node.isScrollable ||
-                node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
-            if (canScroll) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                if (rect.width() >= (screenWidth * 0.35f) && rect.height() >= (screenHeight * 0.20f)) {
-                    return node
+    private fun disguisedWindowTitle(): String {
+        return if (::prefs.isInitialized && prefs.antiDetectEnabled) "SystemAssistOverlay" else "ClestialOverlay"
+    }
+
+    fun setTriggerBubbleSuppressedForIme(suppressed: Boolean) {
+        runOnMain {
+            mainHandler.removeCallbacks(restoreBubbleWatchdog)
+            isBubbleSuppressedForIme = suppressed
+            val view = triggerBubbleView
+            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)
+            if (suppressed) {
+                if (view != null) {
+                    view.alpha = 0f
+                    view.visibility = View.GONE
+                    val params = triggerBubbleParams
+                    if (params != null && (view.isAttachedToWindow || view.parent != null)) {
+                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        try {
+                            wm?.updateViewLayout(view, params)
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
-            }
-        }
-        for (i in 0 until node.childCount) {
-            val found = findScrollableQuestionNode(node.getChild(i), screenWidth, screenHeight)
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun hasBottomNavActionOnScreen(
-        root: AccessibilityNodeInfo,
-        screenWidth: Int,
-        screenHeight: Int
-    ): Boolean {
-        val minCenterY = screenHeight * 0.80f
-        val minCenterX = screenWidth * 0.75f
-        val leftGuardX = screenWidth * 0.30f
-        val midMinX = screenWidth * 0.40f
-        val midMaxX = screenWidth * 0.60f
-
-        val clickableNodes = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
-        collectClickableNodes(root, clickableNodes)
-        val hasSpatialNext = clickableNodes.any { (node, rect) ->
-            val cx = rect.centerX().toFloat()
-            val cy = rect.centerY().toFloat()
-            node.isClickable &&
-                rect.width() > 12 &&
-                rect.height() > 12 &&
-                cx >= leftGuardX &&
-                !(cx in midMinX..midMaxX) &&
-                cy > minCenterY &&
-                cx > minCenterX
-        }
-        if (hasSpatialNext) return true
-
-        val nodes = collectNodesDeep(root)
-        return findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut", "kumpulkan")) != null
-    }
-
-    private fun captureLongScreen(
-        root: AccessibilityNodeInfo,
-        onResult: (Bitmap?) -> Unit
-    ) {
-        captureFullScreenBitmap { bitmapTop ->
-            if (!isContinuousRunning || isPaused) {
-                if (bitmapTop != null && !bitmapTop.isRecycled) bitmapTop.recycle()
-                onResult(null)
-                return@captureFullScreenBitmap
-            }
-            if (bitmapTop == null) {
-                onResult(null)
-                return@captureFullScreenBitmap
-            }
-
-            val currentRoot = rootInActiveWindow ?: root
-            val (screenWidth, screenHeight) = getScreenDimensions()
-            val scrollable = findScrollableQuestionNode(currentRoot, screenWidth, screenHeight)
-            val nodeScrolled = scrollable?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) == true
-
-            val proceedAfterScroll: (Boolean) -> Unit = { usedNodeAction ->
-                mainHandler.postDelayed({
-                    if (!isContinuousRunning || isPaused) {
-                        if (!bitmapTop.isRecycled) bitmapTop.recycle()
-                        onResult(null)
-                        return@postDelayed
-                    }
-                    captureFullScreenBitmap { bitmapBottom ->
-                        if (!isContinuousRunning || isPaused) {
-                            if (!bitmapTop.isRecycled) bitmapTop.recycle()
-                            if (bitmapBottom != null && !bitmapBottom.isRecycled) bitmapBottom.recycle()
-                            onResult(null)
-                            return@captureFullScreenBitmap
-                        }
-                        if (bitmapBottom == null) {
-                            scrollBackToTop(usedNodeAction) {
-                                onResult(bitmapTop)
-                            }
-                            return@captureFullScreenBitmap
-                        }
-
-                        // Scroll kembali ke atas agar posisi soal rapi setelah kedua screenshot terambil
-                        scrollBackToTop(usedNodeAction) {
-                            loopExecutor.execute {
-                                val bitmapStitched = try {
-                                    stitchBitmapsVertically(bitmapTop, bitmapBottom)
-                                } catch (t: Throwable) {
-                                    Log.e("AutoScannerService", "Gagal gabung bitmap vertikal", t)
-                                    null
-                                } finally {
-                                    if (!bitmapTop.isRecycled) bitmapTop.recycle()
-                                    if (!bitmapBottom.isRecycled) bitmapBottom.recycle()
-                                }
-                                mainHandler.post { onResult(bitmapStitched) }
-                            }
-                        }
-                    }
-                }, 2000L)
-            }
-
-            if (nodeScrolled) {
-                proceedAfterScroll(true)
+                mainHandler.postDelayed(restoreBubbleWatchdog, 2500L)
             } else {
-                dispatchVerticalSwipe(startYRatio = 0.80f, endYRatio = 0.20f) {
-                    proceedAfterScroll(false)
+                val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                if (volume > 0) return@runOnMain
+                if (view != null && isBubbleShowing) {
+                    val params = triggerBubbleParams
+                    if (params != null && (view.isAttachedToWindow || view.parent != null)) {
+                        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        try {
+                            wm?.updateViewLayout(view, params)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    updateTriggerBubbleUi(isContinuousRunning)
+                } else if (!isBubbleShowing) {
+                    showTriggerBubble()
                 }
             }
         }
     }
 
-    private fun scrollBackToTop(usedNodeAction: Boolean, onFinished: () -> Unit) {
-        val root = rootInActiveWindow
-        if (usedNodeAction && root != null) {
-            val (screenWidth, screenHeight) = getScreenDimensions()
-            val scrollable = findScrollableQuestionNode(root, screenWidth, screenHeight)
-            if (scrollable != null && scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) {
-                mainHandler.postDelayed(onFinished, RESTORE_SCROLL_DELAY_MS)
-                return
+    fun showTriggerBubble() {
+        runOnMain {
+            val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (volume > 0 || isBubbleSuppressedForIme) {
+                return@runOnMain
             }
-        }
-        dispatchVerticalSwipe(startYRatio = 0.20f, endYRatio = 0.80f) {
-            mainHandler.postDelayed(onFinished, RESTORE_SCROLL_DELAY_MS)
-        }
-    }
 
-    private fun stitchBitmapsVertically(bitmapTop: Bitmap, bitmapBottom: Bitmap): Bitmap {
-        val width = maxOf(bitmapTop.width, bitmapBottom.width).coerceAtLeast(1)
-        val height = (bitmapTop.height + bitmapBottom.height).coerceAtLeast(1)
-        val bitmapStitched = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmapStitched)
-        canvas.drawBitmap(bitmapTop, 0f, 0f, null)
-        canvas.drawBitmap(bitmapBottom, 0f, bitmapTop.height.toFloat(), null)
-        return bitmapStitched
-    }
-
-    /**
-     * Tangkap layar penuh senyap (Android 11+) tanpa dialog "Bagikan layar" untuk dikirim ke AI Chat.
-     */
-    fun captureFullScreenBitmap(onResult: (Bitmap?) -> Unit) {
-        captureSoftScreenBitmap(onResult)
-    }
-
-    /**
-     * Tangkap layar senyap (Android 11+) tanpa dialog "Bagikan layar".
-     */
-    fun captureRegionSilent(cropX: Int, cropY: Int, cropW: Int, cropH: Int, onFallback: () -> Unit) {
-        captureRegionSilentBitmap(cropX, cropY, cropW, cropH) { cropped ->
-            if (cropped != null) {
-                ScreenOcrProcessor.processCroppedBitmap(applicationContext, cropped)
-            } else {
-                onFallback()
+            if (isBubbleShowing) {
+                updateTriggerBubbleUi(isContinuousRunning)
+                return@runOnMain
             }
-        }
-    }
 
-    fun captureRegionSilentBitmap(
-        cropX: Int,
-        cropY: Int,
-        cropW: Int,
-        cropH: Int,
-        onResult: (Bitmap?) -> Unit
-    ) {
-        captureSoftScreenBitmap { softBitmap ->
-            if (softBitmap == null) {
-                onResult(null)
-                return@captureSoftScreenBitmap
+            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also {
+                windowManager = it
             }
-            try {
-                val safeX = cropX.coerceIn(0, softBitmap.width - 1)
-                val safeY = cropY.coerceIn(0, softBitmap.height - 1)
-                val safeW = cropW.coerceAtMost(softBitmap.width - safeX).coerceAtLeast(1)
-                val safeH = cropH.coerceAtMost(softBitmap.height - safeY).coerceAtLeast(1)
-                val cropped = Bitmap.createBitmap(softBitmap, safeX, safeY, safeW, safeH)
-                softBitmap.recycle()
-                onResult(cropped)
-            } catch (e: Exception) {
-                e.printStackTrace()
-                if (!softBitmap.isRecycled) softBitmap.recycle()
-                onResult(null)
-            }
-        }
-    }
 
-    private fun captureSoftScreenBitmap(onResult: (Bitmap?) -> Unit) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            onResult(null)
-            return
-        }
-        mainHandler.postDelayed({
-            try {
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
+            val density = resources.displayMetrics.density
+            val sizePx = (24 * density).toInt().coerceAtLeast(1)
+            val strokePx = (1 * density).toInt().coerceAtLeast(1)
+
+            val bubble = triggerBubbleView ?: View(this).apply {
+                val bg = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#4D000000"))
+                    setStroke(strokePx, Color.parseColor("#80FFFFFF"))
+                }
+                background = bg
+                alpha = 0.4f
+                isClickable = true
+                isFocusable = false
+            }.also { triggerBubbleView = it }
+
+            // Samakan 100% Type & Flags dengan Pop-up Navigasi (OverlayAccessibilityService + FloatingOverlayController)
+            val params = WindowManager.LayoutParams(
+                sizePx,
+                sizePx,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                x = 0
+                y = 0
+                title = disguisedWindowTitle()
+            }
+
+            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+            var initialY = 0
+            var initialTouchY = 0f
+            var isDragging = false
+
+            bubble.setOnTouchListener { _, event ->
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initialY = params.y
+                        initialTouchY = event.rawY
+                        isDragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (abs(dy) > touchSlop) {
+                            isDragging = true
+                            params.y = initialY + dy
                             try {
-                                val hwBitmap = Bitmap.wrapHardwareBuffer(
-                                    screenshot.hardwareBuffer,
-                                    screenshot.colorSpace
-                                )
-                                screenshot.hardwareBuffer.close()
-                                if (hwBitmap != null) {
-                                    val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                                    hwBitmap.recycle()
-                                    onResult(softBitmap)
-                                } else {
-                                    onResult(null)
-                                }
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                                onResult(null)
+                                wm.updateViewLayout(bubble, params)
+                            } catch (_: Exception) {
                             }
                         }
-
-                        override fun onFailure(errorCode: Int) {
-                            onResult(null)
-                        }
+                        true
                     }
-                )
-            } catch (e: Exception) {
-                e.printStackTrace()
-                onResult(null)
+                    MotionEvent.ACTION_UP -> {
+                        if (!isDragging) {
+                            handleTriggerBubbleClick()
+                        }
+                        true
+                    }
+                    else -> false
+                }
             }
-        }, 120)
+
+            try {
+                if (bubble.isAttachedToWindow || bubble.parent != null) {
+                    try {
+                        wm.removeView(bubble)
+                    } catch (_: Exception) {
+                    }
+                    isBubbleShowing = false
+                }
+                wm.addView(bubble, params)
+                isBubbleShowing = true
+                triggerBubbleParams = params
+                updateTriggerBubbleUi(isContinuousRunning)
+            } catch (e: IllegalStateException) {
+                Log.w("AutoScannerService", "Trigger Bubble sudah terpasang di WindowManager", e)
+                isBubbleShowing = true
+                triggerBubbleParams = params
+                updateTriggerBubbleUi(isContinuousRunning)
+            } catch (e: Exception) {
+                Log.e("AutoScannerService", "Gagal menambahkan Trigger Bubble di WindowManager Accessibility", e)
+                isBubbleShowing = false
+                mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
+            }
+        }
     }
 
-    private fun hasLargeImageView(
-        node: AccessibilityNodeInfo?,
-        screenWidth: Int,
-        screenHeight: Int
-    ): Boolean {
-        if (node == null || isOwnPackageBlocked(node)) return false
-        val cls = node.className?.toString().orEmpty()
-        if (node.isVisibleToUser &&
-            (cls.contains("ImageView", ignoreCase = true) || cls.endsWith(".Image", ignoreCase = true))
-        ) {
-            val rect = Rect()
-            node.getBoundsInScreen(rect)
-            if (rect.width() >= (screenWidth * 0.25f) && rect.height() >= (screenHeight * 0.12f)) {
-                return true
+    fun hideTriggerBubble() {
+        runOnMain {
+            mainHandler.removeCallbacks(restoreBubbleWatchdog)
+            isBubbleSuppressedForIme = false
+            triggerBubbleView?.let { view ->
+                val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)
+                try {
+                    if (view.isAttachedToWindow || view.parent != null) {
+                        wm?.removeView(view)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            isBubbleShowing = false
+        }
+    }
+
+    private fun handleTriggerBubbleClick() {
+        if (!isContinuousRunning) {
+            startAutoSolveLoop()
+        } else {
+            stopAutoSolveLoop()
+        }
+    }
+
+    fun updateTriggerBubbleUi(isRunning: Boolean) {
+        runOnMain {
+            val view = triggerBubbleView ?: return@runOnMain
+            if (isBubbleSuppressedForIme) {
+                view.alpha = 0f
+                view.visibility = View.GONE
+                return@runOnMain
+            }
+            val density = resources.displayMetrics.density
+            val strokePx = (1 * density).toInt().coerceAtLeast(1)
+            val bg = view.background as? GradientDrawable
+            if (isRunning) {
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.parseColor("#6600E676"))
+                bg?.setStroke(strokePx, Color.parseColor("#CCFFFFFF"))
+                view.alpha = 0.8f
+            } else {
+                view.visibility = View.VISIBLE
+                bg?.setColor(Color.parseColor("#4D000000"))
+                bg?.setStroke(strokePx, Color.parseColor("#80FFFFFF"))
+                view.alpha = 0.4f
             }
         }
-        for (i in 0 until node.childCount) {
-            if (hasLargeImageView(node.getChild(i), screenWidth, screenHeight)) return true
+    }
+
+    private fun registerVolumeObserver() {
+        if (isVolumeObserverRegistered) return
+        try {
+            lastObservedMusicVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+            isVolumeObserverRegistered = true
+        } catch (_: Exception) {
         }
-        return false
+    }
+
+    private fun unregisterVolumeObserver() {
+        if (!isVolumeObserverRegistered) return
+        try {
+            contentResolver.unregisterContentObserver(volumeObserver)
+        } catch (_: Exception) {
+        } finally {
+            isVolumeObserverRegistered = false
+        }
     }
 
     private fun extractQuestionStem(screenText: String): String {

@@ -220,6 +220,7 @@ class AiChatOverlayController(
         btnClose.setOnClickListener { hide() }
         btnTabGemini.setOnClickListener { selectProviderTab(ProviderTab.GEMINI) }
         btnTabGrok.setOnClickListener { selectProviderTab(ProviderTab.GROK) }
+        btnQuickScan.visibility = View.GONE
         btnQuickScan.setOnClickListener { scanScreenToChat() }
         btnTrash.setOnClickListener { clearConversation() }
         btnSend.setOnClickListener { sendTypedMessage() }
@@ -295,144 +296,22 @@ class AiChatOverlayController(
      * 3. Menampilkan screenshot di User Bubble putih, ubah status ke "Memproses...", lalu kirim Base64 ke /v1/gemini/scan.
      */
     fun scanScreenToChat() {
-        ensureViewCreated()
-        val root = chatView ?: return
-        val params = chatParams ?: return
-
-        safeAdd(root, params)
-        // Gunakan INVISIBLE sesaat (120ms) selama snapshot API agar UI chat tidak menutupi layar soal
-        root.visibility = View.INVISIBLE
-        isShowing = true
-
-        val accService = AutoScannerService.instance
-        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val lockState = am?.lockTaskModeState ?: ActivityManager.LOCK_TASK_MODE_NONE
-        val isPinned = lockState == ActivityManager.LOCK_TASK_MODE_PINNED ||
-            lockState == ActivityManager.LOCK_TASK_MODE_LOCKED ||
-            (accService?.isScreenPinned() == true)
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && isPinned) {
-            hideSilentlyForCapture()
-            Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
-            return
-        }
-
-        if (accService != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            accService.captureFullScreenBitmap { capturedBitmap ->
-                mainHandler.post {
-                    if (capturedBitmap != null) {
-                        show()
-                        processCapturedScreenBitmap(capturedBitmap)
-                    } else if (isPinned) {
-                        hideSilentlyForCapture()
-                        Toast.makeText(context, "Screenshot diblokir aplikasi di Pin Mode", Toast.LENGTH_SHORT).show()
-                    } else {
-                        hideSilentlyForCapture()
-                        onRequestMediaProjectionScan()
-                    }
-                }
-            }
-        } else {
-            hideSilentlyForCapture()
-            if (isPinned) {
-                Toast.makeText(context, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_LONG).show()
-            } else {
-                onRequestMediaProjectionScan()
-            }
-        }
+        show()
+        addAiBubble("Mode Scan Screenshot/Vision dinonaktifkan. Ketik pertanyaan teks di kolom bawah.", ProviderTab.GEMINI.label)
     }
 
     fun processCapturedScreenBitmap(sourceBitmap: Bitmap) {
+        if (!sourceBitmap.isRecycled) sourceBitmap.recycle()
         show()
-        selectProviderTab(ProviderTab.GEMINI)
-
-        val thumbBitmap = createSafeThumbnail(sourceBitmap, maxWidth = 460)
-        addUserBubble(
-            text = "📸 Scan Layar (Gemini Vision)",
-            screenshotThumb = thumbBitmap
-        )
-        setProcessingState(true)
-
-        executor.execute {
-            val base64Jpeg = try {
-                ScreenOcrProcessor.bitmapToBase64Jpeg(sourceBitmap, quality = 75, maxSide = 1280)
-            } catch (_: Exception) {
-                ""
-            } finally {
-                if (thumbBitmap !== sourceBitmap && !sourceBitmap.isRecycled) {
-                    sourceBitmap.recycle()
-                }
-            }
-
-            if (base64Jpeg.isBlank()) {
-                mainHandler.post {
-                    setProcessingState(false)
-                    addAiBubble("Gagal mengonversi tangkapan layar ke Base64.", ProviderTab.GEMINI.label)
-                }
-                return@execute
-            }
-
-            sendScreenshotToGeminiEndpoint(base64Jpeg)
-        }
+        addAiBubble("Mode Scan Screenshot/Vision dinonaktifkan. Ketik pertanyaan teks di kolom bawah.", ProviderTab.GEMINI.label)
     }
 
+    @Suppress("unused")
     private fun sendScreenshotToGeminiEndpoint(base64Jpeg: String) {
-        val bodyJson = JSONObject().apply {
-            put("image", base64Jpeg)
-        }.toString()
-
-        val reqBuilder = Request.Builder()
-            .url(GEMINI_SCAN_URL)
-            .post(bodyJson.toRequestBody(JSON_MEDIA_TYPE))
-
-        val jwt = prefs.licenseJwtToken.trim()
-        if (jwt.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $jwt")
+        mainHandler.post {
+            setProcessingState(false)
+            addAiBubble("Mode Scan Screenshot/Vision dinonaktifkan.", ProviderTab.GEMINI.label)
         }
-
-        httpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                Log.e("AiChatScan", "Gagal memindai, coba lagi", e)
-                mainHandler.post {
-                    setProcessingState(false)
-                    Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                    addAiBubble("Gagal memindai, coba lagi", ProviderTab.GEMINI.label)
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val rawBody = response.use { res -> res.body?.string().orEmpty() }
-                val ok = response.isSuccessful
-                val httpCode = response.code
-
-                if (!ok) {
-                    Log.e("AiChatScan", "Gagal memindai HTTP $httpCode: ${rawBody.take(300)}")
-                    mainHandler.post {
-                        setProcessingState(false)
-                        Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                        addAiBubble("Gagal memindai, coba lagi", ProviderTab.GEMINI.label)
-                    }
-                    return
-                }
-
-                val extractedRaw = extractGeminiReplyText(rawBody)
-                if (extractedRaw.isBlank()) {
-                    Log.e("AiChatScan", "Gagal parsing balasan Gemini: ${rawBody.take(300)}")
-                    mainHandler.post {
-                        setProcessingState(false)
-                        Toast.makeText(context, "Gagal memindai, coba lagi", Toast.LENGTH_SHORT).show()
-                        addAiBubble("Gagal memindai, coba lagi", ProviderTab.GEMINI.label)
-                    }
-                    return
-                }
-
-                val displayText = AiRouterClient.formatGeminiScanOutput(extractedRaw)
-                mainHandler.post {
-                    setProcessingState(false)
-                    addAiBubble(displayText, ProviderTab.GEMINI.label)
-                }
-            }
-        })
     }
 
     private fun extractGeminiReplyText(rawBody: String): String {
