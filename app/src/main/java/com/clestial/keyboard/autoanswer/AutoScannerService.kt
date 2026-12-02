@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -23,6 +24,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -36,6 +38,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
+import com.clestial.keyboard.floating.ScreenOcrProcessor
 import com.clestial.keyboard.math.AiRouterClient
 import okhttp3.Call
 import okhttp3.Callback
@@ -75,10 +78,11 @@ class AutoScannerService : AccessibilityService() {
         const val EXTRA_ANSWER_TEXT = "extra_answer_text"
         const val EXTRA_IS_RUNNING = "extra_is_running"
 
+        private const val GEMINI_SCAN_URL = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
         private const val MAX_SCROLL_STEPS = 4
         private const val SCROLL_SETTLE_DELAY_MS = 450L
         private const val RESTORE_SCROLL_DELAY_MS = 320L
-        private const val EDIT_TEXT_FOCUS_DELAY_MS = 650L
+        private const val EDIT_TEXT_FOCUS_DELAY_MS = 800L
         private const val AUTO_DEBOUNCE_MS = 1800L
         private const val PIN_BYPASS_COOLDOWN_MS = 2500L
     }
@@ -536,13 +540,42 @@ class AutoScannerService : AccessibilityService() {
     private fun runAutoSolveLoopStep() {
         if (!isContinuousRunning || isPaused) return
         val root = rootInActiveWindow
+        val pinned = isScreenPinned()
+        val nodes = if (root != null) collectNodesDeep(root) else emptyList()
+        val screenText = nodes.joinToString("\n") { it.text }.trim()
+
+        // Mode Semat (Fallback Vision): jika aplikasi di-pin dan AccessibilityNodeInfo null/kosong, wajib takeScreenshot() ke Gemini
+        if (pinned && (root == null || nodes.isEmpty() || screenText.length < 5)) {
+            Log.d(
+                "AutoScannerService",
+                "Mode Semat aktif & AccessibilityNodeInfo terbatas (rootNull=${root == null}, nodes=${nodes.size}, textLen=${screenText.length}) -> takeScreenshot()"
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                captureSoftScreenBitmap { bmp ->
+                    if (!isContinuousRunning || isPaused) {
+                        if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                        return@captureSoftScreenBitmap
+                    }
+                    if (bmp != null) {
+                        solveLoopWithPinVisionFallback(bmp)
+                    } else {
+                        stopLoopWithError("Gagal mengambil screenshot di Mode Semat")
+                    }
+                }
+            } else {
+                mainHandler.post {
+                    Toast.makeText(this, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_SHORT).show()
+                }
+                stopLoopWithError("Mode Semat memblokir teks & takeScreenshot() butuh Android 11+")
+            }
+            return
+        }
+
         if (root == null) {
             scheduleNextLoopStep(1500L)
             return
         }
 
-        val nodes = collectNodesDeep(root)
-        val screenText = nodes.joinToString("\n") { it.text }.trim()
         val currentStem = extractQuestionStem(screenText)
         Log.d("AutoScannerService", "LoopStep (Text-Only) nodes=${nodes.size}, textLen=${screenText.length}")
 
@@ -588,6 +621,85 @@ class AutoScannerService : AccessibilityService() {
         stopGeneration()
         emitStatus(statusMessage)
         broadcastAutoSolveState(statusMessage, statusMessage, false)
+    }
+
+    private fun solveLoopWithPinVisionFallback(bitmap: Bitmap) {
+        if (!isContinuousRunning || isPaused) {
+            if (!bitmap.isRecycled) bitmap.recycle()
+            return
+        }
+        broadcastAutoSolveState("Mode Semat: Memindai soal via Vision...", null, true)
+        loopExecutor.execute {
+            val b64 = try {
+                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 65, maxSide = 1280)
+            } catch (_: Exception) {
+                ""
+            } finally {
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+
+            if (b64.isBlank()) {
+                mainHandler.post {
+                    if (isContinuousRunning && !isPaused) {
+                        stopLoopWithError("Gagal mengonversi screenshot Mode Semat")
+                    }
+                }
+                return@execute
+            }
+
+            val visionPrompt = "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
+            val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt)
+            val reqBuilder = Request.Builder()
+                .url(GEMINI_SCAN_URL)
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Accept", "application/json")
+            val jwt = prefs.licenseJwtToken.trim()
+            if (jwt.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $jwt")
+            }
+
+            loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    Log.e("AutoSolveLoop", "Vision Mode Semat gagal", e)
+                    mainHandler.post {
+                        if (!isContinuousRunning || isPaused) return@post
+                        stopLoopWithError("Gagal koneksi Gemini Vision: ${e.message ?: "Timeout"}")
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val code = response.code
+                    val body = response.use { it.body?.string().orEmpty() }
+                    val ok = response.isSuccessful
+                    mainHandler.post {
+                        if (!isContinuousRunning || isPaused) return@post
+                        if (!ok || body.isBlank()) {
+                            val errMsg = try {
+                                JSONObject(body).optString("error", "HTTP $code")
+                            } catch (_: Exception) {
+                                "HTTP $code"
+                            }
+                            stopLoopWithError("Error Gemini Vision ($errMsg)")
+                            return@post
+                        }
+                        val extracted = try {
+                            val t = body.trim()
+                            if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                        } catch (_: Exception) {
+                            body.trim()
+                        }
+                        if (extracted.isBlank()) {
+                            stopLoopWithError("Respons Gemini Vision kosong")
+                        } else {
+                            handleLoopAiReply(
+                                formattedReply = AiRouterClient.formatGeminiScanOutput(extracted),
+                                isPinVisionFallback = true
+                            )
+                        }
+                    }
+                }
+            })
+        }
     }
 
     private fun solveLoopWithTextApi(screenText: String) {
@@ -672,29 +784,40 @@ class AutoScannerService : AccessibilityService() {
         })
     }
 
-    private fun handleLoopAiReply(formattedReply: String) {
+    private fun handleLoopAiReply(
+        formattedReply: String,
+        isPinVisionFallback: Boolean = false
+    ) {
         if (!isContinuousRunning) return
-        Log.d("AutoScannerService", "AI Reply: $formattedReply")
+        Log.d("AutoScannerService", "AI Reply (pinVision=$isPinVisionFallback): $formattedReply")
         broadcastAutoSolveState("Auto-Solving...", formattedReply, true)
 
-        val root = rootInActiveWindow
-        if (root == null) {
-            scheduleNextLoopStep(1500L)
-            return
-        }
-        val nodes = collectNodesDeep(root)
         val parsed = AiRouterClient.parseAutoSolveReply(formattedReply)
         Log.d("AutoScannerService", "Parsed TIPE=${parsed.type}, letters=${parsed.letters}, tf=${parsed.trueFalseItems}")
+        val fallbackEssay = parsed.essayText.ifBlank { parsed.keyRaw }.ifBlank { formattedReply }.trim()
+
+        val root = rootInActiveWindow
+        val nodes = if (root != null) collectNodesDeep(root) else emptyList()
+
+        // Jika AccessibilityNodeInfo null/kosong (misal Mode Semat), langsung tembak buta tengah layar (50%, 50%) lalu paste/ketik
+        if (root == null || nodes.isEmpty()) {
+            if (fallbackEssay.isNotEmpty()) {
+                Log.d("AutoScannerService", "AccessibilityNodeInfo kosong -> Blind Tap Esai (50%, 50%) & Paste")
+                fillEditableNodeSafely(null, fallbackEssay) {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                }
+            } else {
+                abortLoopOnMissingAnswer("Jawaban kosong dari Gemini Vision", formattedReply)
+            }
+            return
+        }
 
         when (parsed.type) {
             AiRouterClient.ExamQuestionType.ISIAN -> {
                 val editableNode = findEditableNode(root)
-                if (editableNode != null) {
-                    fillEditableNodeSafely(editableNode, parsed.essayText) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                    }
-                } else {
-                    abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                // Baik editableNode ditemukan atau tidak (mis. WebView/Pin Mode), tap tengah kotak / tengah layar (50%, 50%) -> tunggu 800ms -> paste
+                fillEditableNodeSafely(editableNode, fallbackEssay) {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                 }
             }
 
@@ -729,8 +852,8 @@ class AutoScannerService : AccessibilityService() {
 
             AiRouterClient.ExamQuestionType.PG -> {
                 val editableNode = findEditableNode(root)
-                if (editableNode != null && !hasChoiceWidgets(root)) {
-                    fillEditableNodeSafely(editableNode, parsed.essayText) {
+                if ((editableNode != null || isPinVisionFallback) && !hasChoiceWidgets(root)) {
+                    fillEditableNodeSafely(editableNode, fallbackEssay) {
                         mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     }
                     return
@@ -744,6 +867,10 @@ class AutoScannerService : AccessibilityService() {
                         } else {
                             abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                         }
+                    }
+                } else if (isPinVisionFallback && fallbackEssay.isNotEmpty()) {
+                    fillEditableNodeSafely(null, fallbackEssay) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     }
                 } else {
                     abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
@@ -955,32 +1082,28 @@ class AutoScannerService : AccessibilityService() {
         return rows
     }
 
+    private enum class NavActionResult {
+        NEXT_CLICKED,
+        SUBMIT_CLICKED,
+        FAILED
+    }
+
     private fun proceedToNextOrFinish() {
         if (!isContinuousRunning || isPaused) return
-        val root = rootInActiveWindow ?: run {
-            scheduleNextLoopStep(1500L)
-            return
-        }
-
-        clickNextButton(root) { clicked ->
+        val root = rootInActiveWindow
+        clickNextButton(root) { outcome ->
             if (!isContinuousRunning || isPaused) return@clickNextButton
-            if (clicked) {
-                scheduleNextLoopStep(2000L)
-                return@clickNextButton
-            }
-
-            val nodes = collectNodesDeep(root)
-            val submitBtn = findButtonByKeywords(nodes, listOf("kumpulkan", "selesai", "finish", "submit"))
-            if (submitBtn != null) {
-                clickChoiceNodeDirectOrGesture(submitBtn) {
+            when (outcome) {
+                NavActionResult.NEXT_CLICKED -> scheduleNextLoopStep(2000L)
+                NavActionResult.SUBMIT_CLICKED -> {
                     isContinuousRunning = false
                     broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
                 }
-                return@clickNextButton
+                NavActionResult.FAILED -> {
+                    isContinuousRunning = false
+                    broadcastAutoSolveState("Selesai!", null, false)
+                }
             }
-
-            isContinuousRunning = false
-            broadcastAutoSolveState("Selesai!", null, false)
         }
     }
 
@@ -995,14 +1118,48 @@ class AutoScannerService : AccessibilityService() {
         mainHandler.postDelayed(r, delayMs)
     }
 
-    private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+    private fun nodeMatchesEssayPlaceholder(node: AccessibilityNodeInfo): Boolean {
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val text = node.text?.toString().orEmpty()
+        val desc = node.contentDescription?.toString().orEmpty()
+        return hint.contains("masukkan jawaban", ignoreCase = true) ||
+            text.contains("masukkan jawaban anda di sini", ignoreCase = true) ||
+            desc.contains("masukkan jawaban", ignoreCase = true)
+    }
+
+    private fun findEditableNode(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val editWithHint = findEditableCandidate(root, requireEditable = true, requirePlaceholderHint = true)
+        if (editWithHint != null) return editWithHint
+        val anyEditable = findEditableCandidate(root, requireEditable = true, requirePlaceholderHint = false)
+        if (anyEditable != null) return anyEditable
+        return findEditableCandidate(root, requireEditable = false, requirePlaceholderHint = true)
+    }
+
+    private fun findEditableCandidate(
+        node: AccessibilityNodeInfo?,
+        requireEditable: Boolean,
+        requirePlaceholderHint: Boolean
+    ): AccessibilityNodeInfo? {
         if (node == null || isOwnPackageBlocked(node)) return null
         val cls = node.className?.toString().orEmpty()
-        if (node.isEditable || cls.contains("EditText", ignoreCase = true)) {
-            return node
+        val isEdit = node.isEditable || cls.contains("EditText", ignoreCase = true)
+        val hasHint = nodeMatchesEssayPlaceholder(node)
+        if ((!requireEditable || isEdit) && (!requirePlaceholderHint || hasHint)) {
+            if (isEdit || hasHint) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 24 && rect.height() > 16) {
+                    return node
+                }
+            }
         }
         for (i in 0 until node.childCount) {
-            val found = findEditableNode(node.getChild(i))
+            val found = findEditableCandidate(node.getChild(i), requireEditable, requirePlaceholderHint)
             if (found != null) return found
         }
         return null
@@ -1027,37 +1184,70 @@ class AutoScannerService : AccessibilityService() {
         }
     }
 
-    private fun performSetTextOrPaste(node: AccessibilityNodeInfo, cleanText: String) {
+    private fun copyAnswerToClipboard(cleanText: String) {
         try {
-            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Jawaban Uraian", cleanText))
         } catch (_: Exception) {
         }
-        var setOk = false
-        try {
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
-            }
-            setOk = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+    private fun performSetTextOrPaste(node: AccessibilityNodeInfo?, cleanText: String) {
+        // Selalu siapkan Clipboard terlebih dahulu agar ACTION_PASTE / paste IME siap dipakai WebView
+        copyAnswerToClipboard(cleanText)
+
+        val activeNode = node ?: try {
+            rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         } catch (_: Exception) {
-            setOk = false
+            null
         }
-        if (!setOk) {
-            var pasteOk = false
+
+        if (activeNode != null) {
             try {
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Jawaban Uraian", cleanText))
-                pasteOk = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                activeNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             } catch (_: Exception) {
-                pasteOk = false
             }
-            if (!pasteOk) {
-                ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
+            var setVerified = false
+            val cls = activeNode.className?.toString().orEmpty()
+            if (activeNode.isEditable || cls.contains("EditText", ignoreCase = true)) {
+                val setOk = try {
+                    val args = Bundle().apply {
+                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
+                    }
+                    activeNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                } catch (_: Exception) {
+                    false
+                }
+                if (setOk) {
+                    setVerified = try {
+                        activeNode.refresh()
+                        val current = activeNode.text?.toString().orEmpty().trim()
+                        current.isNotEmpty() &&
+                            !current.contains("masukkan jawaban anda di sini", ignoreCase = true) &&
+                            current.contains(cleanText.take(6), ignoreCase = true)
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
             }
+            if (!setVerified) {
+                val pasteOk = try {
+                    activeNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                } catch (_: Exception) {
+                    false
+                }
+                if (!pasteOk) {
+                    ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
+                }
+            }
+        } else {
+            // Mode Blind (Pin Mode): AccessibilityNodeInfo kosong -> ketik via IME aktif (jawaban juga sudah ada di Clipboard)
+            ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
         }
     }
 
     private fun fillEditableNodeSafely(
-        node: AccessibilityNodeInfo,
+        node: AccessibilityNodeInfo?,
         answerText: String,
         onComplete: () -> Unit
     ) {
@@ -1084,7 +1274,11 @@ class AutoScannerService : AccessibilityService() {
                         return@Runnable
                     }
                     val targetNode = try {
-                        if (node.refresh()) node else (rootInActiveWindow?.let { findEditableNode(it) } ?: node)
+                        if (node != null && node.refresh()) {
+                            node
+                        } else {
+                            rootInActiveWindow?.let { findEditableNode(it) } ?: node
+                        }
                     } catch (_: Exception) {
                         node
                     }
@@ -1095,20 +1289,24 @@ class AutoScannerService : AccessibilityService() {
                     onComplete()
                 }
                 pendingClickRunnable = focusAndPasteRunnable
-                // Tunggu 650ms agar kursor berkedip dan WebView siap menerima ACTION_FOCUS & paste
+                // Tunggu 800ms agar kursor aktif/berkedip dan WebView siap menerima ACTION_FOCUS & paste
                 mainHandler.postDelayed(focusAndPasteRunnable, EDIT_TEXT_FOCUS_DELAY_MS)
             }
         }
 
-        val rect = resolveTapBounds(node)
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val rect = if (node != null) resolveTapBounds(node) else null
+        val tapX: Float
+        val tapY: Float
         if (rect != null) {
-            val (screenWidth, screenHeight) = getScreenDimensions()
-            val tapX = rect.centerX().toFloat().coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
-            val tapY = rect.centerY().toFloat().coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
-            dispatchTapGesture(tapX, tapY, 60L) {
-                scheduleFocusAndFill()
-            }
+            tapX = rect.centerX().toFloat().coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+            tapY = rect.centerY().toFloat().coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
         } else {
+            // Tembak buta tepat di tengah layar (X=50%, Y=50%) jika node EditText / AccessibilityNodeInfo kosong
+            tapX = (screenWidth * 0.50f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+            tapY = (screenHeight * 0.50f).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        }
+        dispatchTapGesture(tapX, tapY, 60L) {
             scheduleFocusAndFill()
         }
     }
@@ -1173,46 +1371,125 @@ class AutoScannerService : AccessibilityService() {
         return dm.widthPixels to dm.heightPixels
     }
 
-    private fun clickNextButton(root: AccessibilityNodeInfo, onComplete: (Boolean) -> Unit) {
+    private fun findBottomSubmitKumpulkanNode(
+        root: AccessibilityNodeInfo,
+        screenWidth: Int,
+        screenHeight: Int
+    ): AccessibilityNodeInfo? {
+        val nodes = collectNodesDeep(root)
+        val keywords = listOf("kumpulkan", "selesai", "finish", "submit")
+        val centerMinX = screenWidth * 0.25f
+        val centerMaxX = screenWidth * 0.75f
+
+        val strictBottom = nodes.firstOrNull { sn ->
+            val lower = sn.text.trim().lowercase(Locale.ROOT)
+            val cx = sn.bounds.centerX().toFloat()
+            val cy = sn.bounds.centerY().toFloat()
+            sn.visible &&
+                cy > screenHeight * 0.85f &&
+                cx in centerMinX..centerMaxX &&
+                keywords.any { kw -> lower == kw || lower.contains(kw) }
+        }
+        if (strictBottom != null) return strictBottom.node
+
+        // Pada rasio layar 20:9 tombol biru penuh "Kumpulkan" berada tepat di atas bar navigasi (Y ~ 80%-86%)
+        return nodes.firstOrNull { sn ->
+            val lower = sn.text.trim().lowercase(Locale.ROOT)
+            val cx = sn.bounds.centerX().toFloat()
+            val cy = sn.bounds.centerY().toFloat()
+            sn.visible &&
+                cy > screenHeight * 0.78f &&
+                cx in centerMinX..centerMaxX &&
+                (lower == "kumpulkan" || lower.contains("kumpulkan"))
+        }?.node
+    }
+
+    private fun isLastQuestionScreen(nodes: List<ScannedNode>): Boolean {
+        val regex = Regex("""no\.?\s*(\d+)\s*/\s*(\d+)""", RegexOption.IGNORE_CASE)
+        for (sn in nodes) {
+            val match = regex.find(sn.text) ?: continue
+            val cur = match.groupValues[1].toIntOrNull() ?: continue
+            val total = match.groupValues[2].toIntOrNull() ?: continue
+            if (total > 0 && cur == total) return true
+        }
+        return false
+    }
+
+    private fun clickNextButton(
+        root: AccessibilityNodeInfo?,
+        onOutcome: (NavActionResult) -> Unit
+    ) {
         val (screenWidth, screenHeight) = getScreenDimensions()
-        val minCenterY = screenHeight * 0.80f
-        val minCenterX = screenWidth * 0.75f
-        val leftGuardX = screenWidth * 0.30f
-        val midMinX = screenWidth * 0.40f
+        val leftGuardX = screenWidth * 0.30f      // Anti-Misclick: DILARANG X < 30% (tombol Back '<')
+        val midMinX = screenWidth * 0.40f         // Anti-Misclick: DILARANG X 40%-60% (dropdown nomor soal)
         val midMaxX = screenWidth * 0.60f
+        val minNextX = screenWidth * 0.75f        // Zona wajib Next (>): X > 75%
+        val minNextY = screenHeight * 0.90f       // Zona wajib Next (>): Y > 90%
 
-        val candidates = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
-        collectClickableNodes(root, candidates)
-
-        // Cari tombol Next (>) di area kanan bawah; blokir zona kiri (<30%) dan tengah (~50%)
-        val nextNode = candidates
-            .filter { (node, rect) ->
-                val cx = rect.centerX().toFloat()
-                val cy = rect.centerY().toFloat()
-                node.isClickable &&
-                    rect.width() > 12 &&
-                    rect.height() > 12 &&
-                    cx >= leftGuardX &&
-                    !(cx in midMinX..midMaxX) &&
-                    cy > minCenterY &&
-                    cx > minCenterX
+        if (root != null) {
+            // Soal terakhir: cari teks "Kumpulkan" di area bawah (X sekitar 50%, Y > 85% / bar bawah) dan klik itu
+            val submitBtn = findBottomSubmitKumpulkanNode(root, screenWidth, screenHeight)
+            if (submitBtn != null) {
+                Log.d("AutoScannerService", "clickNextButton: tombol Kumpulkan ditemukan di area bawah")
+                clickChoiceNodeDirectOrGesture(submitBtn) { ok ->
+                    onOutcome(if (ok) NavActionResult.SUBMIT_CLICKED else NavActionResult.FAILED)
+                }
+                return
             }
-            .maxByOrNull { (_, rect) -> rect.centerX() }
-            ?.first
 
-        if (nextNode != null) {
-            val rect = Rect()
-            nextNode.getBoundsInScreen(rect)
-            Log.d("AutoScannerService", "clickNextButton: spatial node bounds=$rect screen=${screenWidth}x${screenHeight}")
-            clickChoiceNodeDirectOrGesture(nextNode, onComplete)
-            return
+            val nodes = collectNodesDeep(root)
+            if (isLastQuestionScreen(nodes)) {
+                val submitX = (screenWidth * 0.50f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+                val submitY = (screenHeight * 0.855f).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+                Log.d("AutoScannerService", "clickNextButton: soal terakhir terdeteksi -> tap Kumpulkan ($submitX, $submitY)")
+                dispatchBlindTap(submitX, submitY) { ok ->
+                    onOutcome(if (ok) NavActionResult.SUBMIT_CLICKED else NavActionResult.FAILED)
+                }
+                return
+            }
+
+            val candidates = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+            collectClickableNodes(root, candidates)
+
+            // HANYA klik area kanan bawah: X > 75% dan Y > 90% (node harus enabled)
+            val nextNode = candidates
+                .filter { (node, rect) ->
+                    val cx = rect.centerX().toFloat()
+                    val cy = rect.centerY().toFloat()
+                    node.isClickable &&
+                        node.isEnabled &&
+                        rect.width() > 12 &&
+                        rect.height() > 12 &&
+                        cx >= leftGuardX &&
+                        !(cx in midMinX..midMaxX) &&
+                        cx > minNextX &&
+                        cy > minNextY
+                }
+                .maxByOrNull { (_, rect) -> rect.centerX() }
+                ?.first
+
+            if (nextNode != null) {
+                val rect = Rect()
+                nextNode.getBoundsInScreen(rect)
+                Log.d("AutoScannerService", "clickNextButton: spatial node bounds=$rect screen=${screenWidth}x${screenHeight}")
+                clickChoiceNodeDirectOrGesture(nextNode) { ok ->
+                    onOutcome(if (ok) NavActionResult.NEXT_CLICKED else NavActionResult.FAILED)
+                }
+                return
+            }
         }
 
-        // Fallback Blind Tap jika node panah kanan bawah tidak terdeteksi
-        val blindX = (screenWidth * 0.85f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
-        val blindY = (screenHeight * 0.90f).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        // Fallback Blind Tap aman: strictly X > 75% (88%) dan Y > 90% (93.5%), menjauhi '<' dan dropdown tengah
+        val blindX = (screenWidth * 0.88f).coerceIn(minNextX + 1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
+        val blindY = (screenHeight * 0.935f).coerceIn(minNextY + 1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
+        if (blindX < leftGuardX || blindX in midMinX..midMaxX || blindX <= minNextX || blindY <= minNextY) {
+            onOutcome(NavActionResult.FAILED)
+            return
+        }
         Log.d("AutoScannerService", "clickNextButton: Blind Tap ($blindX, $blindY) screen=${screenWidth}x${screenHeight}")
-        dispatchBlindTap(blindX, blindY, onComplete)
+        dispatchBlindTap(blindX, blindY) { ok ->
+            onOutcome(if (ok) NavActionResult.NEXT_CLICKED else NavActionResult.FAILED)
+        }
     }
 
     private fun dispatchBlindTap(x: Float, y: Float, onComplete: (Boolean) -> Unit) {
@@ -2065,6 +2342,50 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         } finally {
             isVolumeObserverRegistered = false
         }
+    }
+
+    private fun captureSoftScreenBitmap(onResult: (Bitmap?) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            onResult(null)
+            return
+        }
+        mainHandler.postDelayed({
+            try {
+                takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            try {
+                                val hwBitmap = Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                screenshot.hardwareBuffer.close()
+                                if (hwBitmap != null) {
+                                    val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                                    hwBitmap.recycle()
+                                    onResult(softBitmap)
+                                } else {
+                                    onResult(null)
+                                }
+                            } catch (e: Exception) {
+                                Log.e("AutoScannerService", "Gagal wrap screenshot hardwareBuffer", e)
+                                onResult(null)
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w("AutoScannerService", "takeScreenshot onFailure code=$errorCode")
+                            onResult(null)
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                Log.e("AutoScannerService", "takeScreenshot exception", e)
+                onResult(null)
+            }
+        }, 120L)
     }
 
     private fun extractQuestionStem(screenText: String): String {
