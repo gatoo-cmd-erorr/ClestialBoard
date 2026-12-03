@@ -749,7 +749,7 @@ class AutoScannerService : AccessibilityService() {
             }
 
             val root = rootInActiveWindow
-            val scrollForward = { ok: Boolean, usedNodeAction: Boolean ->
+            val scrollForward: (Boolean, Boolean) -> Unit = { ok, usedNodeAction ->
                 if (!ok || !isContinuousRunning || isPaused) {
                     onResult(bitmapTop, false, null)
                 } else {
@@ -800,7 +800,9 @@ class AutoScannerService : AccessibilityService() {
             }
 
             if (root != null) {
-                scrollForwardOnce(root, scrollForward)
+                scrollForwardOnce(root) { ok, usedNodeAction ->
+                    scrollForward(ok, usedNodeAction)
+                }
             } else {
                 dispatchVerticalSwipe(startYRatio = 0.80f, endYRatio = 0.20f) { ok ->
                     scrollForward(ok, false)
