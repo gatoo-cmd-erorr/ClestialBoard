@@ -53,14 +53,11 @@ import kotlin.math.roundToInt
 /**
  * Controller untuk jendela melayang AI WEB (`layout_ai_chat.xml`):
  * - Tema Dark/Neon selaras ClestialKeyboard.
- * - Mendukung Scan Layar penuh (Accessibility API >= Android 11 atau fallback MediaProjection)
- *   ke endpoint Gemini (`/v1/gemini/scan`) via OkHttp.
  * - Mendukung chat teks langsung melalui bilah input bawah dan auto-scroll ke bubble terbaru.
  */
 class AiChatOverlayController(
     private val host: OverlayWindowHost,
-    private val onClosed: () -> Unit,
-    private val onRequestMediaProjectionScan: () -> Unit
+    private val onClosed: () -> Unit
 ) {
 
     companion object {
@@ -366,7 +363,18 @@ class AiChatOverlayController(
             return
         }
 
-        AiRouterClient.askQuestion(prefs, msg) { res ->
+        AiRouterClient.askQuestion(
+            prefs = prefs,
+            question = msg,
+            onRetryNotice = { notice ->
+                mainHandler.post {
+                    tvStatusRef?.apply {
+                        text = notice
+                        setTextColor(Color.parseColor("#FACC15"))
+                    }
+                }
+            }
+        ) { res ->
             mainHandler.post {
                 setProcessingState(false)
                 if (res.ok && res.text.isNotBlank()) {

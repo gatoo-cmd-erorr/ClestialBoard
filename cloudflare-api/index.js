@@ -240,6 +240,64 @@ async function handleLogin(request, env) {
   }, 200);
 }
 
+const DEFAULT_COMBO_MODEL = "keyboard-clestial";
+const FALLBACK_GPT_MODEL = "gpt-3.5-turbo";
+
+function resolveComboModel(rawModel) {
+  const trimmed = typeof rawModel === "string" ? rawModel.trim() : "";
+  if (!trimmed || /^((ag|antigravity)\/)?gemini-3\.8-flash-high$/i.test(trimmed)) {
+    return DEFAULT_COMBO_MODEL;
+  }
+  return trimmed;
+}
+
+function resolveRouterCompletionsUrl(env) {
+  const routerUrl = (env.ROUTER_URL || "").replace(/\/+$/, "");
+  if (!routerUrl) return "";
+  return routerUrl.endsWith("/v1/chat/completions")
+    ? routerUrl
+    : routerUrl.endsWith("/v1")
+      ? `${routerUrl}/chat/completions`
+      : `${routerUrl}/v1/chat/completions`;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Request timeout")), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractOpenAiReplyText(data) {
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content === "string") {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part === "string" ? part : part?.text || ""))
+      .join("\n")
+      .trim();
+  }
+  return "";
+}
+
+async function postTo9Router(upstreamUrl, routerApiKey, openAiBody) {
+  const headers = new Headers();
+  headers.set("Content-Type", "application/json");
+  if (routerApiKey) {
+    headers.set("Authorization", `Bearer ${routerApiKey}`);
+  }
+  return fetchWithTimeout(upstreamUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(openAiBody)
+  });
+}
+
 // --- Handler: Models List (/v1/models) ---
 async function handleModelsList(request, env) {
   const authHeader = request.headers.get("Authorization") || "";
@@ -252,7 +310,7 @@ async function handleModelsList(request, env) {
     return jsonResponse({ error: "Token otorisasi tidak valid" }, 401);
   }
 
-  const activeModel = env.ROUTER_MODEL || "ag/gemini-3.8-flash-high";
+  const activeModel = resolveComboModel(env.ROUTER_MODEL);
   return jsonResponse({
     object: "list",
     data: [
@@ -301,32 +359,19 @@ async function handleChatCompletions(request, env) {
     return jsonResponse({ error: "Request body tidak valid" }, 400);
   }
 
-  if (env.ROUTER_MODEL) {
-    clientBody.model = env.ROUTER_MODEL;
-  }
+  clientBody.model = resolveComboModel(clientBody?.model);
 
-  const routerUrl = (env.ROUTER_URL || "").replace(/\/+$/, "");
-  if (!routerUrl) {
+  const upstreamUrl = resolveRouterCompletionsUrl(env);
+  if (!upstreamUrl) {
     return jsonResponse({ error: "ROUTER_URL belum dikonfigurasi di server" }, 502);
   }
 
-  const upstreamUrl = routerUrl.endsWith("/v1/chat/completions")
-    ? routerUrl
-    : routerUrl.endsWith("/v1")
-      ? `${routerUrl}/chat/completions`
-      : `${routerUrl}/v1/chat/completions`;
-
-  const headers = new Headers();
-  headers.set("Content-Type", "application/json");
-  if (env.ROUTER_API_KEY) {
-    headers.set("Authorization", `Bearer ${env.ROUTER_API_KEY}`);
+  let upstreamResponse;
+  try {
+    upstreamResponse = await postTo9Router(upstreamUrl, env.ROUTER_API_KEY, clientBody);
+  } catch (err) {
+    return jsonResponse({ error: `Gagal menghubungi 9Router: ${err?.message || "Network error"}` }, 502);
   }
-
-  const upstreamResponse = await fetch(upstreamUrl, {
-    method: "POST",
-    headers: headers,
-    body: JSON.stringify(clientBody)
-  });
 
   const responseHeaders = new Headers(upstreamResponse.headers);
   setCorsHeaders(responseHeaders);
@@ -338,7 +383,7 @@ async function handleChatCompletions(request, env) {
   });
 }
 
-// --- Handler: Direct Gemini Vision Scan (/v1/gemini/scan) ---
+// --- Handler: Direct Gemini Vision Scan (/v1/gemini/scan) + 9Router Fallback ---
 async function handleGeminiScan(request, env) {
   let body;
   try {
@@ -354,10 +399,6 @@ async function handleGeminiScan(request, env) {
 
   if (!base64Image && !rawText && !customPrompt) {
     return jsonResponse({ error: "Field 'image' (Base64) atau 'text' wajib diisi" }, 400);
-  }
-
-  if (!env.GEMINI_API_KEY) {
-    return jsonResponse({ error: "GEMINI_API_KEY belum dikonfigurasi di server" }, 500);
   }
 
   const defaultPrompt = "You are an AI exam solver. Read the text or image provided. The user might make typos or use English/Indonesian. Ignore typos and answer the question. Output MUST strictly follow this format: [KUNCI] <A/B/C/D or Answer> | <Short Reason>";
@@ -392,50 +433,118 @@ async function handleGeminiScan(request, env) {
     }
   };
 
-  const candidateModels = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-flash-latest"];
+  const geminiKeys = [(env.GEMINI_API_KEY || "").trim()].filter(Boolean);
+  const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"];
   let lastErrorMsg = "Gemini API error";
 
-  for (const modelName of candidateModels) {
-    const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${env.GEMINI_API_KEY}`;
-    let upstreamResponse;
-    try {
-      upstreamResponse = await fetch(geminiEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
-    } catch (err) {
-      lastErrorMsg = `Gagal menghubungi Gemini API: ${err?.message || "Network error"}`;
-      continue;
-    }
-
-    let geminiData;
-    try {
-      geminiData = await upstreamResponse.json();
-    } catch (e) {
-      lastErrorMsg = "Respons Gemini API tidak valid JSON";
-      continue;
-    }
-
-    if (!upstreamResponse.ok || geminiData?.error) {
-      lastErrorMsg = geminiData?.error?.message || `Gemini API error (HTTP ${upstreamResponse.status})`;
-      if (upstreamResponse.status === 429 || upstreamResponse.status >= 500 || /high demand|not found|no longer available/i.test(lastErrorMsg)) {
+  // Langkah 1: Coba langsung ke Google Gemini API (gagal/4xx/5xx/timeout jatuh ke 9Router)
+  for (const apiKey of geminiKeys) {
+    for (const modelName of candidateModels) {
+      const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+      let upstreamResponse;
+      try {
+        upstreamResponse = await fetchWithTimeout(geminiEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      } catch (err) {
+        lastErrorMsg = `Gagal menghubungi Gemini API: ${err?.message || "Network error"}`;
         continue;
       }
-      return jsonResponse({ error: lastErrorMsg }, 500);
-    }
 
-    const text = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
-    if (!text) {
-      const finishReason = geminiData?.candidates?.[0]?.finishReason || "EMPTY";
-      lastErrorMsg = `Respons teks dari Gemini kosong (${finishReason})`;
+      let geminiData;
+      try {
+        geminiData = await upstreamResponse.json();
+      } catch (e) {
+        lastErrorMsg = `Respons Gemini API tidak valid JSON (HTTP ${upstreamResponse.status})`;
+        continue;
+      }
+
+      if (!upstreamResponse.ok || geminiData?.error) {
+        lastErrorMsg = geminiData?.error?.message || `Gemini API error (HTTP ${upstreamResponse.status})`;
+        if (upstreamResponse.status === 401 || upstreamResponse.status === 403 || /api key/i.test(lastErrorMsg)) {
+          break;
+        }
+        continue;
+      }
+
+      const text = geminiData?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!text) {
+        const finishReason = geminiData?.candidates?.[0]?.finishReason || "EMPTY";
+        lastErrorMsg = `Respons teks dari Gemini kosong (${finishReason})`;
+        continue;
+      }
+
+      return jsonResponse({ ok: true, text: text, model: modelName }, 200);
+    }
+  }
+
+  // Langkah 2: Fallback otomatis ke 9Router (format OpenAI standar)
+  const upstreamUrl = resolveRouterCompletionsUrl(env);
+  if (!upstreamUrl) {
+    return jsonResponse({ error: `${lastErrorMsg} (Fallback 9Router: ROUTER_URL belum dikonfigurasi)` }, 502);
+  }
+
+  const userContent = base64Image
+    ? [
+        { type: "text", text: finalPrompt },
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${base64Image}` } }
+      ]
+    : finalPrompt;
+
+  const initialRouterModel = resolveComboModel(body?.model);
+  const routerModelsToTry = initialRouterModel === FALLBACK_GPT_MODEL
+    ? [FALLBACK_GPT_MODEL]
+    : [initialRouterModel, FALLBACK_GPT_MODEL];
+
+  let lastRouterStatus = 502;
+  for (const routerModel of routerModelsToTry) {
+    const openAiBody = {
+      model: routerModel,
+      temperature: 0.0,
+      messages: [
+        { role: "user", content: userContent }
+      ]
+    };
+
+    let routerRes;
+    try {
+      routerRes = await postTo9Router(upstreamUrl, env.ROUTER_API_KEY, openAiBody);
+    } catch (err) {
+      lastErrorMsg = `Fallback 9Router timeout/network error: ${err?.message || "Network error"}`;
       continue;
     }
 
-    return jsonResponse({ ok: true, text: text, model: modelName }, 200);
+    lastRouterStatus = routerRes.status;
+    let routerData;
+    try {
+      routerData = await routerRes.json();
+    } catch (e) {
+      lastErrorMsg = `Fallback 9Router bukan JSON (HTTP ${routerRes.status})`;
+      if (routerRes.status === 503 || routerRes.status === 403) continue;
+      break;
+    }
+
+    if (!routerRes.ok || routerData?.error) {
+      lastErrorMsg = routerData?.error?.message || `Fallback 9Router error (HTTP ${routerRes.status})`;
+      if (routerRes.status === 503 || routerRes.status === 403) {
+        continue;
+      }
+      break;
+    }
+
+    const fallbackText = extractOpenAiReplyText(routerData);
+    if (!fallbackText) {
+      lastErrorMsg = "Fallback 9Router mengembalikan respons kosong";
+      continue;
+    }
+
+    return jsonResponse({ ok: true, text: fallbackText, model: routerModel, fallback: "9router" }, 200);
   }
 
-  return jsonResponse({ error: lastErrorMsg }, 500);
+  const finalStatus = (lastRouterStatus === 503 || lastRouterStatus === 403) ? lastRouterStatus : 500;
+  return jsonResponse({ error: lastErrorMsg }, finalStatus);
 }
 
 // --- JWT Helper (Web Crypto HMAC SHA-256) ---

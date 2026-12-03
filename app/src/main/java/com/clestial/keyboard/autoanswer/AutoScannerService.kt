@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.PixelFormat
@@ -81,6 +82,7 @@ class AutoScannerService : AccessibilityService() {
         private const val GEMINI_SCAN_URL = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
         private const val MAX_SCROLL_STEPS = 4
         private const val SCROLL_SETTLE_DELAY_MS = 450L
+        private const val LONG_SCREEN_RENDER_DELAY_MS = 1500L
         private const val RESTORE_SCROLL_DELAY_MS = 320L
         private const val EDIT_TEXT_FOCUS_DELAY_MS = 800L
         private const val AUTO_DEBOUNCE_MS = 1800L
@@ -198,6 +200,7 @@ class AutoScannerService : AccessibilityService() {
         } catch (_: Exception) {
         }
         onStatusChangedListener?.invoke(true)
+        AiRouterClient.onFallbackNoticeListener = { msg -> notifyFallbackBusy(msg) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -411,6 +414,7 @@ class AutoScannerService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
+        AiRouterClient.onFallbackNoticeListener = null
         onStatusChangedListener?.invoke(false)
         super.onDestroy()
     }
@@ -543,52 +547,12 @@ class AutoScannerService : AccessibilityService() {
         val pinned = isScreenPinned()
         val nodes = if (root != null) collectNodesDeep(root) else emptyList()
         val screenText = nodes.joinToString("\n") { it.text }.trim()
-
-        // Mode Semat (Fallback Vision): jika aplikasi di-pin dan AccessibilityNodeInfo null/kosong, wajib takeScreenshot() ke Gemini
-        if (pinned && (root == null || nodes.isEmpty() || screenText.length < 5)) {
-            Log.d(
-                "AutoScannerService",
-                "Mode Semat aktif & AccessibilityNodeInfo terbatas (rootNull=${root == null}, nodes=${nodes.size}, textLen=${screenText.length}) -> takeScreenshot()"
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                captureSoftScreenBitmap { bmp ->
-                    if (!isContinuousRunning || isPaused) {
-                        if (bmp != null && !bmp.isRecycled) bmp.recycle()
-                        return@captureSoftScreenBitmap
-                    }
-                    if (bmp != null) {
-                        solveLoopWithPinVisionFallback(bmp)
-                    } else {
-                        stopLoopWithError("Gagal mengambil screenshot di Mode Semat")
-                    }
-                }
-            } else {
-                mainHandler.post {
-                    Toast.makeText(this, "Vision butuh Android 11+ di Pin Mode", Toast.LENGTH_SHORT).show()
-                }
-                stopLoopWithError("Mode Semat memblokir teks & takeScreenshot() butuh Android 11+")
-            }
-            return
-        }
-
-        if (root == null) {
-            scheduleNextLoopStep(1500L)
-            return
-        }
-
+        val (screenWidth, screenHeight) = getScreenDimensions()
+        val hasImage = root != null && hasLargeImageView(root, screenWidth, screenHeight)
         val currentStem = extractQuestionStem(screenText)
-        Log.d("AutoScannerService", "LoopStep (Text-Only) nodes=${nodes.size}, textLen=${screenText.length}")
 
-        // Pengaman Resume State: Abaikan teks statis pendek (<20)
-        if (currentStem.length >= 20 &&
-            (currentStem == lastQuestionText || currentStem == lastQuestionStem)
-        ) {
-            Log.d("AutoScannerService", "Resume: Soal ini barusan dijawab ($currentStem). Langsung cari tombol Next.")
-            mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
-            return
-        }
-
-        if (findButtonByKeywords(nodes, listOf("selesai", "finish")) != null &&
+        if (root != null &&
+            findButtonByKeywords(nodes, listOf("selesai", "finish")) != null &&
             findButtonByKeywords(nodes, listOf("berikutnya", "next", "lanjut")) == null &&
             screenText.length < 60
         ) {
@@ -597,6 +561,65 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
+        // Pengaman Resume State berbasis teks (abaikan jika layar mengandung gambar besar atau teks sangat pendek)
+        if (!hasImage &&
+            currentStem.length >= 20 &&
+            (currentStem == lastQuestionText || currentStem == lastQuestionStem)
+        ) {
+            Log.d("AutoScannerService", "Resume: Soal ini barusan dijawab ($currentStem). Langsung cari tombol Next.")
+            mainHandler.postDelayed({ proceedToNextOrFinish() }, 400L)
+            return
+        }
+
+        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5
+        if (shouldUseSilentVision) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
+                Log.d(
+                    "AutoScannerService",
+                    "Silent Screenshot Vision (pinned=$pinned, hasImage=$hasImage, longScreen=$useLongScreen, rootNull=${root == null}, nodes=${nodes.size})"
+                )
+                if (useLongScreen) {
+                    captureLongScreen { bmp, isStitched, errMsg ->
+                        if (!isContinuousRunning || isPaused) {
+                            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                            return@captureLongScreen
+                        }
+                        if (bmp != null) {
+                            solveLoopWithCloudflareVision(bmp, currentStem, hasImage, isStitched)
+                        } else {
+                            stopLoopWithError(errMsg ?: "Gagal Silent Screenshot Long-Screen (kemungkinan diblokir FLAG_SECURE)")
+                        }
+                    }
+                } else {
+                    captureSoftScreenBitmap { bmp, errMsg ->
+                        if (!isContinuousRunning || isPaused) {
+                            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                            return@captureSoftScreenBitmap
+                        }
+                        if (bmp != null) {
+                            solveLoopWithCloudflareVision(bmp, currentStem, hasImage, isLongScreen = false)
+                        } else {
+                            // DILARANG membuka Intent apapun (MediaProjection dihapus total); tampilkan error di panel keyboard
+                            stopLoopWithError(errMsg ?: "Gagal Silent Screenshot (kemungkinan diblokir FLAG_SECURE)")
+                        }
+                    }
+                }
+                return
+            }
+
+            if (root == null || nodes.isEmpty() || screenText.length < 5) {
+                stopLoopWithError("Silent Screenshot butuh Android 11+ (MediaProjection dihapus)")
+                return
+            }
+        }
+
+        if (root == null) {
+            scheduleNextLoopStep(1500L)
+            return
+        }
+
+        Log.d("AutoScannerService", "LoopStep (Text-Only) nodes=${nodes.size}, textLen=${screenText.length}")
         val initialParsed = extractQuestionAndOptions(nodes, screenText)
         if (needsFallbackScroll(nodes, initialParsed.first)) {
             val stitchedTexts = LinkedHashSet<String>()
@@ -623,15 +646,228 @@ class AutoScannerService : AccessibilityService() {
         broadcastAutoSolveState(statusMessage, statusMessage, false)
     }
 
-    private fun solveLoopWithPinVisionFallback(bitmap: Bitmap) {
+    private fun notifyFallbackBusy(msg: String) {
+        mainHandler.post {
+            broadcastAutoSolveState(msg, null, isContinuousRunning)
+            try {
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun enqueuePostWithFallbackRetry(
+        url: String,
+        authToken: String,
+        payloadJson: String,
+        label: String,
+        allowModelFallback: Boolean = true,
+        onSuccessBody: (String) -> Unit
+    ) {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(payloadJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .header("Accept", "application/json")
+        if (authToken.isNotEmpty()) {
+            reqBuilder.header("Authorization", "Bearer $authToken")
+        }
+
+        loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                Log.e("AutoSolveLoop", "$label gagal", e)
+                mainHandler.post {
+                    if (!isContinuousRunning || isPaused) return@post
+                    stopLoopWithError("Gagal koneksi $label: ${e.message ?: "Timeout"}")
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val code = response.code
+                val body = response.use { it.body?.string().orEmpty() }
+                val ok = response.isSuccessful
+
+                if (!ok && (code == 503 || code == 403) && allowModelFallback &&
+                    !AiRouterClient.extractPayloadModel(payloadJson)
+                        .equals(AiRouterClient.FALLBACK_GPT_MODEL, ignoreCase = true)
+                ) {
+                    notifyFallbackBusy(AiRouterClient.FALLBACK_BUSY_STATUS)
+                    val fallbackPayload = AiRouterClient.replaceJsonModel(
+                        payloadJson,
+                        AiRouterClient.FALLBACK_GPT_MODEL
+                    )
+                    enqueuePostWithFallbackRetry(
+                        url = url,
+                        authToken = authToken,
+                        payloadJson = fallbackPayload,
+                        label = label,
+                        allowModelFallback = false,
+                        onSuccessBody = onSuccessBody
+                    )
+                    return
+                }
+
+                mainHandler.post {
+                    if (!isContinuousRunning || isPaused) return@post
+                    if (!ok || body.isBlank()) {
+                        val errMsg = try {
+                            JSONObject(body).optString("error", "HTTP $code")
+                        } catch (_: Exception) {
+                            "HTTP $code"
+                        }
+                        stopLoopWithError("Error $label ($errMsg)")
+                        return@post
+                    }
+                    onSuccessBody(body)
+                }
+            }
+        })
+    }
+
+    private fun needsLongScreenVisionCapture(
+        root: AccessibilityNodeInfo?,
+        nodes: List<ScannedNode>,
+        pinned: Boolean
+    ): Boolean {
+        if (pinned || root == null) return true
+        if (findScrollableNode(root, forward = true) != null) return true
+        if (nodes.any { it.text.endsWith("...") || it.text.endsWith("…") }) return true
+        if (nodes.isNotEmpty() &&
+            findButtonByKeywords(nodes, listOf("next", "berikutnya", "lanjut", "kumpulkan", "selesai", "finish")) == null
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun captureLongScreen(onResult: (Bitmap?, Boolean, String?) -> Unit) {
+        broadcastAutoSolveState("Silent Screenshot (Atas)...", null, true)
+        captureSoftScreenBitmap { bitmapTop, errTop ->
+            if (!isContinuousRunning || isPaused || bitmapTop == null) {
+                if (bitmapTop != null && !bitmapTop.isRecycled) bitmapTop.recycle()
+                onResult(null, false, errTop)
+                return@captureSoftScreenBitmap
+            }
+
+            val root = rootInActiveWindow
+            val scrollForward = { ok: Boolean, usedNodeAction: Boolean ->
+                if (!ok || !isContinuousRunning || isPaused) {
+                    onResult(bitmapTop, false, null)
+                } else {
+                    broadcastAutoSolveState("Auto-Scroll ke bawah...", null, true)
+                    mainHandler.postDelayed({
+                        if (!isContinuousRunning || isPaused) {
+                            if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                            return@postDelayed
+                        }
+                        captureSoftScreenBitmap { bitmapBottom, _ ->
+                            val history = listOf(ScrollStepRecord(usedNodeAction))
+                            restoreScrollPosition(history) {
+                                if (!isContinuousRunning || isPaused) {
+                                    if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                                    if (bitmapBottom != null && !bitmapBottom.isRecycled) bitmapBottom.recycle()
+                                    return@restoreScrollPosition
+                                }
+                                if (bitmapBottom == null) {
+                                    onResult(bitmapTop, false, null)
+                                    return@restoreScrollPosition
+                                }
+                                loopExecutor.execute {
+                                    val stitched = try {
+                                        if (areBitmapsSimilar(bitmapTop, bitmapBottom)) {
+                                            bitmapBottom.recycle()
+                                            null
+                                        } else {
+                                            stitchBitmapsVertically(bitmapTop, bitmapBottom)
+                                        }
+                                    } catch (_: Exception) {
+                                        if (!bitmapBottom.isRecycled) bitmapBottom.recycle()
+                                        null
+                                    }
+                                    mainHandler.post {
+                                        if (stitched != null) {
+                                            if (!bitmapTop.isRecycled) bitmapTop.recycle()
+                                            if (!bitmapBottom.isRecycled) bitmapBottom.recycle()
+                                            onResult(stitched, true, null)
+                                        } else {
+                                            onResult(bitmapTop, false, null)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }, LONG_SCREEN_RENDER_DELAY_MS)
+                }
+            }
+
+            if (root != null) {
+                scrollForwardOnce(root, scrollForward)
+            } else {
+                dispatchVerticalSwipe(startYRatio = 0.80f, endYRatio = 0.20f) { ok ->
+                    scrollForward(ok, false)
+                }
+            }
+        }
+    }
+
+    private fun stitchBitmapsVertically(top: Bitmap, bottom: Bitmap): Bitmap {
+        val width = maxOf(top.width, bottom.width)
+        val height = top.height + bottom.height
+        val result = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        canvas.drawBitmap(top, 0f, 0f, null)
+        canvas.drawBitmap(bottom, 0f, top.height.toFloat(), null)
+        return result
+    }
+
+    private fun areBitmapsSimilar(a: Bitmap, b: Bitmap): Boolean {
+        if (a.width != b.width || a.height != b.height || a.width <= 0 || a.height <= 0) return false
+        val yStart = (a.height * 0.22f).toInt()
+        val yEnd = (a.height * 0.78f).toInt()
+        val stepX = maxOf(1, a.width / 12)
+        val stepY = maxOf(1, (yEnd - yStart) / 16)
+        var total = 0
+        var diff = 0
+        var y = yStart
+        while (y < yEnd) {
+            var x = stepX / 2
+            while (x < a.width) {
+                val p1 = a.getPixel(x, y)
+                val p2 = b.getPixel(x, y)
+                val delta = kotlin.math.abs(Color.red(p1) - Color.red(p2)) +
+                    kotlin.math.abs(Color.green(p1) - Color.green(p2)) +
+                    kotlin.math.abs(Color.blue(p1) - Color.blue(p2))
+                if (delta > 30) diff++
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+        return total > 0 && diff * 100 / total < 4
+    }
+
+    private fun solveLoopWithCloudflareVision(
+        bitmap: Bitmap,
+        currentStem: String,
+        hasImage: Boolean,
+        isLongScreen: Boolean = false
+    ) {
         if (!isContinuousRunning || isPaused) {
             if (!bitmap.isRecycled) bitmap.recycle()
             return
         }
-        broadcastAutoSolveState("Mode Semat: Memindai soal via Vision...", null, true)
+        val statusLabel = if (isLongScreen) {
+            "Long-Screen Gabung -> Cloudflare Vision..."
+        } else {
+            "Silent Screenshot -> Cloudflare Vision..."
+        }
+        broadcastAutoSolveState(statusLabel, null, true)
         loopExecutor.execute {
             val b64 = try {
-                ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap, quality = 65, maxSide = 1280)
+                ScreenOcrProcessor.bitmapToBase64Jpeg(
+                    bitmap,
+                    quality = 60,
+                    maxSide = if (isLongScreen) 1600 else 1280
+                )
             } catch (_: Exception) {
                 ""
             } finally {
@@ -641,64 +877,46 @@ class AutoScannerService : AccessibilityService() {
             if (b64.isBlank()) {
                 mainHandler.post {
                     if (isContinuousRunning && !isPaused) {
-                        stopLoopWithError("Gagal mengonversi screenshot Mode Semat")
+                        stopLoopWithError("Gagal mengonversi Silent Screenshot ke Base64 JPEG 60%")
                     }
                 }
                 return@execute
             }
 
-            val visionPrompt = "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
-            val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt)
-            val reqBuilder = Request.Builder()
-                .url(GEMINI_SCAN_URL)
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("Accept", "application/json")
-            val jwt = prefs.licenseJwtToken.trim()
-            if (jwt.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $jwt")
+            val visionPrompt = if (isLongScreen) {
+                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
+            } else {
+                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
             }
+            val comboModel = AiRouterClient.resolveComboModel(prefs.chatGptModel)
+            val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt, comboModel)
+            val jwt = prefs.licenseJwtToken.trim()
 
-            loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    Log.e("AutoSolveLoop", "Vision Mode Semat gagal", e)
-                    mainHandler.post {
-                        if (!isContinuousRunning || isPaused) return@post
-                        stopLoopWithError("Gagal koneksi Gemini Vision: ${e.message ?: "Timeout"}")
-                    }
+            enqueuePostWithFallbackRetry(
+                url = GEMINI_SCAN_URL,
+                authToken = jwt,
+                payloadJson = payload,
+                label = "Cloudflare Vision"
+            ) { body ->
+                val extracted = try {
+                    val t = body.trim()
+                    if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                } catch (_: Exception) {
+                    body.trim()
                 }
-
-                override fun onResponse(call: Call, response: Response) {
-                    val code = response.code
-                    val body = response.use { it.body?.string().orEmpty() }
-                    val ok = response.isSuccessful
-                    mainHandler.post {
-                        if (!isContinuousRunning || isPaused) return@post
-                        if (!ok || body.isBlank()) {
-                            val errMsg = try {
-                                JSONObject(body).optString("error", "HTTP $code")
-                            } catch (_: Exception) {
-                                "HTTP $code"
-                            }
-                            stopLoopWithError("Error Gemini Vision ($errMsg)")
-                            return@post
-                        }
-                        val extracted = try {
-                            val t = body.trim()
-                            if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
-                        } catch (_: Exception) {
-                            body.trim()
-                        }
-                        if (extracted.isBlank()) {
-                            stopLoopWithError("Respons Gemini Vision kosong")
-                        } else {
-                            handleLoopAiReply(
-                                formattedReply = AiRouterClient.formatGeminiScanOutput(extracted),
-                                isPinVisionFallback = true
-                            )
-                        }
+                if (extracted.isBlank()) {
+                    stopLoopWithError("Respons Cloudflare Vision kosong")
+                } else {
+                    if (!hasImage && currentStem.length >= 20) {
+                        lastQuestionText = currentStem
+                        lastQuestionStem = currentStem
                     }
+                    handleLoopAiReply(
+                        formattedReply = AiRouterClient.formatGeminiScanOutput(extracted),
+                        isPinVisionFallback = true
+                    )
                 }
-            })
+            }
         }
     }
 
@@ -712,7 +930,7 @@ class AutoScannerService : AccessibilityService() {
         val currentStem = extractQuestionStem(cleanText)
         val endpoint = AiRouterClient.resolveChatCompletionsEndpoint(prefs.chatGptEndpoint)
         val apiKey = AiRouterClient.resolveEffectiveApiKey(prefs)
-        val model = prefs.chatGptModel.trim().ifEmpty { Prefs.DEFAULT_CHATGPT_MODEL }
+        val model = AiRouterClient.resolveComboModel(prefs.chatGptModel)
 
         val userPrompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${cleanText.take(2500)}"
         val payload = JSONObject().apply {
@@ -732,56 +950,27 @@ class AutoScannerService : AccessibilityService() {
             })
         }.toString()
 
-        val reqBuilder = Request.Builder()
-            .url(endpoint)
-            .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .header("Accept", "application/json")
-        if (apiKey.isNotEmpty()) {
-            reqBuilder.header("Authorization", "Bearer $apiKey")
+        enqueuePostWithFallbackRetry(
+            url = endpoint,
+            authToken = apiKey,
+            payloadJson = payload,
+            label = "API Chat"
+        ) { body ->
+            val extracted = try {
+                AiRouterClient.parseChatCompletionBody(body).text
+            } catch (_: Exception) {
+                ""
+            }
+            if (extracted.isBlank()) {
+                stopLoopWithError("Respons API Chat kosong")
+            } else {
+                if (currentStem.length >= 20) {
+                    lastQuestionText = currentStem
+                    lastQuestionStem = currentStem
+                }
+                handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
+            }
         }
-
-        loopHttpClient.newCall(reqBuilder.build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                Log.e("AutoSolveLoop", "Chat API gagal", e)
-                mainHandler.post {
-                    if (!isContinuousRunning || isPaused) return@post
-                    stopLoopWithError("Gagal koneksi API Chat: ${e.message ?: "Timeout"}")
-                }
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                val code = response.code
-                val body = response.use { it.body?.string().orEmpty() }
-                val ok = response.isSuccessful
-                mainHandler.post {
-                    if (!isContinuousRunning || isPaused) return@post
-                    if (!ok || body.isBlank()) {
-                        val errMsg = try {
-                            JSONObject(body).optString("error", "HTTP $code")
-                        } catch (_: Exception) {
-                            "HTTP $code"
-                        }
-                        stopLoopWithError("Error API Chat ($errMsg)")
-                        return@post
-                    }
-
-                    val extracted = try {
-                        AiRouterClient.parseChatCompletionBody(body).text
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    if (extracted.isBlank()) {
-                        stopLoopWithError("Respons API Chat kosong")
-                    } else {
-                        if (currentStem.length >= 20) {
-                            lastQuestionText = currentStem
-                            lastQuestionStem = currentStem
-                        }
-                        handleLoopAiReply(AiRouterClient.formatGeminiScanOutput(extracted))
-                    }
-                }
-            }
-        })
     }
 
     private fun handleLoopAiReply(
@@ -2344,9 +2533,49 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
         }
     }
 
-    private fun captureSoftScreenBitmap(onResult: (Bitmap?) -> Unit) {
+    private fun isBitmapAllBlack(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return true
+        val steps = 12
+        for (xi in 0 until steps) {
+            val x = ((w * (xi + 0.5f)) / steps).toInt().coerceIn(0, w - 1)
+            for (yi in 0 until steps) {
+                val y = ((h * (yi + 0.5f)) / steps).toInt().coerceIn(0, h - 1)
+                val px = bitmap.getPixel(x, y)
+                if ((px and 0x00FFFFFF) != 0) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun hasLargeImageView(
+        node: AccessibilityNodeInfo?,
+        screenWidth: Int,
+        screenHeight: Int
+    ): Boolean {
+        if (node == null || isOwnPackageBlocked(node)) return false
+        val cls = node.className?.toString().orEmpty()
+        if (node.isVisibleToUser &&
+            (cls.contains("ImageView", ignoreCase = true) || cls.endsWith(".Image", ignoreCase = true))
+        ) {
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.width() >= (screenWidth * 0.25f) && rect.height() >= (screenHeight * 0.12f)) {
+                return true
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (hasLargeImageView(node.getChild(i), screenWidth, screenHeight)) return true
+        }
+        return false
+    }
+
+    private fun captureSoftScreenBitmap(onResult: (Bitmap?, String?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            onResult(null)
+            onResult(null, "Silent Screenshot butuh Android 11+ (MediaProjection dihapus)")
             return
         }
         mainHandler.postDelayed({
@@ -2365,25 +2594,33 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
                                 if (hwBitmap != null) {
                                     val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
                                     hwBitmap.recycle()
-                                    onResult(softBitmap)
+                                    if (softBitmap == null) {
+                                        onResult(null, "Gagal menyalin hasil Silent Screenshot")
+                                    } else if (isBitmapAllBlack(softBitmap)) {
+                                        softBitmap.recycle()
+                                        Log.w("AutoScannerService", "Silent Screenshot menghasilkan layar hitam (FLAG_SECURE)")
+                                        onResult(null, "Screenshot layar hitam (diblokir FLAG_SECURE)")
+                                    } else {
+                                        onResult(softBitmap, null)
+                                    }
                                 } else {
-                                    onResult(null)
+                                    onResult(null, "Buffer Silent Screenshot kosong")
                                 }
                             } catch (e: Exception) {
                                 Log.e("AutoScannerService", "Gagal wrap screenshot hardwareBuffer", e)
-                                onResult(null)
+                                onResult(null, "Gagal membaca Silent Screenshot: ${e.message ?: "error"}")
                             }
                         }
 
                         override fun onFailure(errorCode: Int) {
                             Log.w("AutoScannerService", "takeScreenshot onFailure code=$errorCode")
-                            onResult(null)
+                            onResult(null, "Gagal Silent Screenshot (kode $errorCode, kemungkinan diblokir FLAG_SECURE)")
                         }
                     }
                 )
             } catch (e: Exception) {
                 Log.e("AutoScannerService", "takeScreenshot exception", e)
-                onResult(null)
+                onResult(null, "Silent Screenshot error: ${e.message ?: "exception"}")
             }
         }, 120L)
     }

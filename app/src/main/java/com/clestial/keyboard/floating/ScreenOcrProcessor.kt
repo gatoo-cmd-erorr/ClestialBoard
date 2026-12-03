@@ -21,8 +21,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Pemroses gambar/OCR bersama untuk hasil tangkapan kotak seleksi (baik via Accessibility silent screenshot
- * maupun MediaProjection), dengan prioritas 9Router Vision (JPEG Base64) lalu fallback ML Kit OCR.
+ * Pemroses gambar/OCR bersama untuk hasil tangkapan layar Silent Screenshot Aksesibilitas,
+ * dengan pengiriman ke Cloudflare AI atau fallback ML Kit OCR lokal.
  */
 object ScreenOcrProcessor {
 

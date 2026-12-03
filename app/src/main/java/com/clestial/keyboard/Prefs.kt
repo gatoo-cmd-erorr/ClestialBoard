@@ -36,6 +36,12 @@ class Prefs(context: Context) {
         if (curEp == "https://api.openai.com/v1/chat/completions" && readString(KEY_CHATGPT_API_KEY, "").isBlank()) {
             sp.edit().putString(KEY_CHATGPT_ENDPOINT, DEFAULT_CHATGPT_ENDPOINT).apply()
         }
+        val curModel = readString(KEY_CHATGPT_MODEL, "").trim()
+        if (curModel.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
+            curModel.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+        ) {
+            sp.edit().putString(KEY_CHATGPT_MODEL, DEFAULT_CHATGPT_MODEL).apply()
+        }
     }
 
     // ------------------------------------------------------------ Pembaca aman
@@ -218,9 +224,19 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_CHATGPT_API_KEY, value.trim()).apply()
         }
 
-    /** Model ChatGPT yang dipilih (default: gpt-4o-mini). */
+    /** Model Combo 9Router / AI yang dipilih (default: keyboard-clestial). */
     var chatGptModel: String
-        get() = readString(KEY_CHATGPT_MODEL, DEFAULT_CHATGPT_MODEL)
+        get() {
+            val saved = readString(KEY_CHATGPT_MODEL, DEFAULT_CHATGPT_MODEL)
+            return if (
+                saved.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
+                saved.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+            ) {
+                DEFAULT_CHATGPT_MODEL
+            } else {
+                saved
+            }
+        }
         set(value) {
             sp.edit().putString(KEY_CHATGPT_MODEL, value.trim().ifEmpty { DEFAULT_CHATGPT_MODEL }).apply()
         }
@@ -547,7 +563,7 @@ class Prefs(context: Context) {
         private const val KEY_CHATGPT_MODEL = "chatgpt_model"
         private const val KEY_CHATGPT_ENDPOINT = "chatgpt_endpoint"
         private const val KEY_LICENSE_JWT_TOKEN = "license_jwt_token"
-        const val DEFAULT_CHATGPT_MODEL = "ag/gemini-3.8-flash-high"
+        const val DEFAULT_CHATGPT_MODEL = "keyboard-clestial"
         const val DEFAULT_CHATGPT_ENDPOINT = "https://celestial-api.lammaganteng.workers.dev/v1/chat/completions"
         const val KEY_FLOATING_ENABLED = "floating_enabled"
         const val KEY_FLOATING_OPACITY = "floating_opacity"

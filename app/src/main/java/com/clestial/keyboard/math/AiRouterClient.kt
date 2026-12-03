@@ -31,6 +31,42 @@ object AiRouterClient {
     const val LONG_SCREEN_VISION_SCAN_PROMPT =
         "Baca seluruh soal dari gambar yang digabung ini. Jawab dengan format [KUNCI] X."
 
+    const val FALLBACK_GPT_MODEL = "gpt-3.5-turbo"
+    const val FALLBACK_BUSY_STATUS = "Model 9Router sedang sibuk. Mencoba fallback..."
+
+    @Volatile
+    var onFallbackNoticeListener: ((String) -> Unit)? = null
+
+    /** Pastikan nama model combo valid (ganti model lama yang dihapus dengan combo aktif 9Router). */
+    fun resolveComboModel(model: String?): String {
+        val trimmed = model?.trim().orEmpty()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
+            trimmed.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+        ) {
+            return Prefs.DEFAULT_CHATGPT_MODEL
+        }
+        return trimmed
+    }
+
+    internal fun extractPayloadModel(jsonBody: String): String {
+        return try {
+            JSONObject(jsonBody).optString("model", "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    internal fun replaceJsonModel(jsonBody: String, newModel: String): String {
+        return try {
+            JSONObject(jsonBody).apply {
+                put("model", newModel)
+            }.toString()
+        } catch (_: Exception) {
+            jsonBody
+        }
+    }
+
     data class ConfigSummary(
         val endpoint: String,
         val apiKey: String,
@@ -439,10 +475,10 @@ object AiRouterClient {
         if (rawUrl.isNotEmpty()) {
             resolvedUrl = sanitizeProxyUrl(rawUrl) ?: Prefs.DEFAULT_CHATGPT_ENDPOINT
             resolvedModel = when {
-                rawModel.isNotEmpty() -> rawModel
+                rawModel.isNotEmpty() -> resolveComboModel(rawModel)
                 rawUrl.contains("groq.com", ignoreCase = true) -> "llama-3.3-70b-versatile"
                 rawUrl.contains("openrouter.ai", ignoreCase = true) -> "openai/gpt-4o-mini"
-                else -> prefs.chatGptModel.ifBlank { Prefs.DEFAULT_CHATGPT_MODEL }
+                else -> resolveComboModel(prefs.chatGptModel)
             }
         } else {
             when {
@@ -460,7 +496,11 @@ object AiRouterClient {
                     } else {
                         Prefs.DEFAULT_CHATGPT_ENDPOINT
                     }
-                    resolvedModel = rawModel.ifEmpty { prefs.chatGptModel.ifBlank { Prefs.DEFAULT_CHATGPT_MODEL } }
+                    resolvedModel = if (rawModel.isNotEmpty()) {
+                        resolveComboModel(rawModel)
+                    } else {
+                        resolveComboModel(prefs.chatGptModel)
+                    }
                 }
             }
         }
@@ -563,8 +603,33 @@ object AiRouterClient {
     }
 
     fun askQuestion(prefs: Prefs, question: String, onDone: (TextAiResult) -> Unit) {
+        askQuestionInternal(prefs, question, onRetryNotice = null, onDone = onDone)
+    }
+
+    fun askQuestion(
+        prefs: Prefs,
+        question: String,
+        onRetryNotice: (String) -> Unit,
+        onDone: (TextAiResult) -> Unit
+    ) {
+        askQuestionInternal(prefs, question, onRetryNotice = onRetryNotice, onDone = onDone)
+    }
+
+    private fun askQuestionInternal(
+        prefs: Prefs,
+        question: String,
+        onRetryNotice: ((String) -> Unit)?,
+        onDone: (TextAiResult) -> Unit
+    ) {
         if (shouldUseOpenAiCompatible(prefs)) {
-            askChatGPT(resolveEffectiveApiKey(prefs), prefs.chatGptEndpoint, prefs.chatGptModel, question, onDone)
+            askChatGPTInternal(
+                apiKey = resolveEffectiveApiKey(prefs),
+                endpoint = prefs.chatGptEndpoint,
+                model = resolveComboModel(prefs.chatGptModel),
+                question = question,
+                onRetryNotice = onRetryNotice,
+                onDone = onDone
+            )
             return
         }
         val base = customLegacyProxy(prefs)
@@ -617,6 +682,17 @@ object AiRouterClient {
         question: String,
         onDone: (TextAiResult) -> Unit
     ) {
+        askChatGPTInternal(apiKey, endpoint, model, question, onRetryNotice = null, onDone = onDone)
+    }
+
+    private fun askChatGPTInternal(
+        apiKey: String,
+        endpoint: String = Prefs.DEFAULT_CHATGPT_ENDPOINT,
+        model: String = Prefs.DEFAULT_CHATGPT_MODEL,
+        question: String,
+        onRetryNotice: ((String) -> Unit)? = null,
+        onDone: (TextAiResult) -> Unit
+    ) {
         val clean = question.trim()
         if (clean.isEmpty()) {
             onDone(TextAiResult(false, error = "Ketik pertanyaan terlebih dahulu."))
@@ -635,13 +711,13 @@ object AiRouterClient {
 
         executor.execute {
             val reqJson = buildChatPayload(
-                model = model,
+                model = resolveComboModel(model),
                 systemPrompt = "Kamu adalah asisten AI di ClestialKeyboard untuk membantu siswa SMP belajar matematika dan tugas sekolah. Berikan jawaban yang ramah, ringkas, jelas, dan akurat dalam Bahasa Indonesia.",
                 userPrompt = clean.take(2000),
                 temperature = 0.6
             )
 
-            val res = postChatGpt(ep, cleanKey, reqJson)
+            val res = postChatGpt(ep, cleanKey, reqJson, onRetryNotice)
             mainHandler.post { onDone(res) }
         }
     }
@@ -649,11 +725,13 @@ object AiRouterClient {
     /** Bentuk payload JSON Vision untuk endpoint /v1/gemini/scan dengan prompt full screen. */
     fun buildGeminiScanPayload(
         base64Jpeg: String,
-        prompt: String = FULLSCREEN_VISION_SCAN_PROMPT
+        prompt: String = FULLSCREEN_VISION_SCAN_PROMPT,
+        model: String = Prefs.DEFAULT_CHATGPT_MODEL
     ): String {
         return JSONObject().apply {
             put("image", base64Jpeg)
             put("prompt", prompt)
+            put("model", resolveComboModel(model))
         }.toString()
     }
 
@@ -807,7 +885,7 @@ Cek: ${solveResult.check}
         userPrompt: String,
         temperature: Double
     ): String {
-        val resolvedModel = model.trim().ifEmpty { Prefs.DEFAULT_CHATGPT_MODEL }
+        val resolvedModel = resolveComboModel(model)
         return JSONObject().apply {
             put("model", resolvedModel)
             put("stream", false)
@@ -834,7 +912,7 @@ Cek: ${solveResult.check}
         base64Jpeg: String,
         temperature: Double
     ): String {
-        val resolvedModel = model.trim().ifEmpty { Prefs.DEFAULT_CHATGPT_MODEL }
+        val resolvedModel = resolveComboModel(model)
         return JSONObject().apply {
             put("model", resolvedModel)
             put("stream", false)
@@ -992,8 +1070,33 @@ Cek: ${solveResult.check}
         )
     }
 
-    private fun postChatGpt(endpoint: String, apiKey: String, jsonBody: String): TextAiResult {
+    private fun postChatGpt(
+        endpoint: String,
+        apiKey: String,
+        jsonBody: String,
+        onRetryNotice: ((String) -> Unit)? = null
+    ): TextAiResult {
+        val (statusCode, firstResult) = executePostChatGptAttempt(endpoint, apiKey, jsonBody)
+        if ((statusCode == 503 || statusCode == 403) &&
+            !extractPayloadModel(jsonBody).equals(FALLBACK_GPT_MODEL, ignoreCase = true)
+        ) {
+            mainHandler.post {
+                onRetryNotice?.invoke(FALLBACK_BUSY_STATUS)
+                onFallbackNoticeListener?.invoke(FALLBACK_BUSY_STATUS)
+            }
+            val fallbackBody = replaceJsonModel(jsonBody, FALLBACK_GPT_MODEL)
+            return executePostChatGptAttempt(endpoint, apiKey, fallbackBody).second
+        }
+        return firstResult
+    }
+
+    private fun executePostChatGptAttempt(
+        endpoint: String,
+        apiKey: String,
+        jsonBody: String
+    ): Pair<Int, TextAiResult> {
         var lastError = "Gagal menghubungi layanan AI ($endpoint)."
+        var lastCode = 0
         for (attempt in 0..MAX_RETRIES) {
             var conn: HttpURLConnection? = null
             try {
@@ -1011,20 +1114,21 @@ Cek: ${solveResult.check}
                 }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(jsonBody) }
                 val code = conn.responseCode
+                lastCode = code
                 val stream = if (code == HttpURLConnection.HTTP_OK) conn.inputStream else conn.errorStream ?: conn.inputStream
                 val respText = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
                 if (code != HttpURLConnection.HTTP_OK) {
                     val httpEx = IllegalStateException("HTTP $code dari $endpoint | Raw body: ${respText.take(600)}")
-                    if (code != 429 && code < 500) {
-                        return TextAiResult(ok = false, error = httpEx.message ?: "HTTP $code")
+                    if (code == 503 || code == 403 || (code != 429 && code < 500)) {
+                        return code to TextAiResult(ok = false, error = httpEx.message ?: "HTTP $code")
                     }
                     throw httpEx
                 }
-                return parseChatCompletionBody(respText)
+                return code to parseChatCompletionBody(respText)
             } catch (e: IllegalStateException) {
                 lastError = e.message ?: "Error respons AI."
                 if (!lastError.startsWith("HTTP 429") && !lastError.startsWith("HTTP 5")) {
-                    return TextAiResult(ok = false, error = lastError)
+                    return lastCode to TextAiResult(ok = false, error = lastError)
                 }
             } catch (e: Exception) {
                 lastError = "Koneksi ke $endpoint gagal atau timeout: ${e.message ?: "periksa internet & URL"}."
@@ -1032,7 +1136,7 @@ Cek: ${solveResult.check}
                 conn?.disconnect()
             }
         }
-        return TextAiResult(ok = false, error = lastError)
+        return lastCode to TextAiResult(ok = false, error = lastError)
     }
 
     enum class ExamQuestionType { PG, PG_KOMPLEKS, BENAR_SALAH, ISIAN }

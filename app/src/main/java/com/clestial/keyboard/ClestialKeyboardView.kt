@@ -384,8 +384,21 @@ class ClestialKeyboardView(context: Context) : View(context) {
                     aiScanHistory.add(answerText)
                 }
                 tvKbAiResult?.text = answerText
+                val isErr = !isRunning && isErrorStatusMessage(answerText)
+                if (isErr && kbAiPanelRoot != null && kbAiPanelRoot?.visibility != View.VISIBLE) {
+                    kbAiPanelRoot?.visibility = View.VISIBLE
+                }
             }
         }
+    }
+
+    private fun isErrorStatusMessage(msg: String): Boolean {
+        return msg.contains("gagal", ignoreCase = true) ||
+            msg.contains("error", ignoreCase = true) ||
+            msg.contains("flag_secure", ignoreCase = true) ||
+            msg.contains("hitam", ignoreCase = true) ||
+            msg.contains("diblokir", ignoreCase = true) ||
+            msg.contains("kosong", ignoreCase = true)
     }
 
     // Panel Modul Matematika SMP Kelas 9 (11 Modul Eksak dalam keyboard).
@@ -969,6 +982,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
         if (isRunning) {
             tvKbAiStatus?.apply {
                 text = statusText.ifBlank { "Auto-Solving..." }
+                setTextColor(Color.parseColor("#D1A3FF"))
                 visibility = View.VISIBLE
                 statusBlinkAnimator = ObjectAnimator.ofFloat(this, "alpha", 1f, 0.25f).apply {
                     duration = 550L
@@ -977,8 +991,17 @@ class ClestialKeyboardView(context: Context) : View(context) {
                     start()
                 }
             }
+        } else if (statusText.isNotBlank() && isErrorStatusMessage(statusText)) {
+            tvKbAiStatus?.apply {
+                text = statusText
+                setTextColor(Color.parseColor("#F87171"))
+                visibility = View.VISIBLE
+            }
         } else {
-            tvKbAiStatus?.visibility = View.GONE
+            tvKbAiStatus?.apply {
+                setTextColor(Color.parseColor("#D1A3FF"))
+                visibility = View.GONE
+            }
         }
     }
 
@@ -5982,7 +6005,18 @@ class ClestialKeyboardView(context: Context) : View(context) {
         aiBusy = true
         aiResult = ""
         invalidate()
-        AiRouterClient.askQuestion(prefs, q) { res ->
+        AiRouterClient.askQuestion(
+            prefs = prefs,
+            question = q,
+            onRetryNotice = { notice ->
+                post {
+                    if (reqId == aiRequestId && aiOpen) {
+                        aiResult = notice
+                        invalidate()
+                    }
+                }
+            }
+        ) { res ->
             if (reqId != aiRequestId || !aiOpen) return@askQuestion
             aiBusy = false
             aiResult = if (res.ok) {

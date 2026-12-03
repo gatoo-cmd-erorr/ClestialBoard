@@ -51,7 +51,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.AppCompatButton
 import androidx.appcompat.widget.SwitchCompat
-import androidx.core.content.FileProvider
 import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.R
@@ -64,8 +63,6 @@ import com.clestial.keyboard.math.MathModule
 import com.clestial.keyboard.math.MathRegistry
 import com.clestial.keyboard.math.OfflineMathAssistant
 import com.clestial.keyboard.math.ScientificCalculator
-import java.io.File
-import java.io.FileOutputStream
 import java.net.URLEncoder
 import kotlin.math.abs
 
@@ -133,7 +130,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
     private var activeMathEditText: EditText? = null
     private var calcExprEditText: EditText? = null
 
-    // 6. AI Web Chat Overlay (Scan Layar -> Gemini Vision)
+    // 6. AI Web Chat Overlay (Text-only)
     private val aiChatController: AiChatOverlayController by lazy {
         AiChatOverlayController(
             host = host,
@@ -141,9 +138,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
                 if (!isDockShowing && !isPopupShowing && !isBoxShowing && !isActivationShowing) {
                     showBubble()
                 }
-            },
-            onRequestMediaProjectionScan = {
-                launchFullScreenMediaProjection()
             }
         )
     }
@@ -205,10 +199,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         } finally {
             isVolumeObserverRegistered = false
         }
-    }
-
-    private fun launchFullScreenMediaProjection() {
-        Toast.makeText(context, "Fitur Scan Screenshot/Vision dinonaktifkan", Toast.LENGTH_SHORT).show()
     }
 
     private fun openAiChatAndScanScreen() {
@@ -714,55 +704,6 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         isBoxShowing = false
     }
 
-    @Suppress("unused")
-    private fun fallbackGoogleLensWithTwoFingerUnpin(bitmap: Bitmap) {
-        val imageUri = saveBitmapForLens(bitmap) ?: return
-        val accService = AutoScannerService.instance
-        if (accService != null && accService.isScreenPinned()) {
-            accService.simulateUnpinGesture {
-                mainHandler.postDelayed({
-                    launchGoogleLensIntent(imageUri)
-                }, 1000L)
-            }
-        } else {
-            launchGoogleLensIntent(imageUri)
-        }
-    }
-
-    private fun saveBitmapForLens(bitmap: Bitmap): Uri? {
-        return try {
-            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-            val outFile = File(dir, "crop_lens.jpg")
-            FileOutputStream(outFile).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
-            }
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun launchGoogleLensIntent(imageUri: Uri): Boolean {
-        val candidatePackages = listOf("com.google.ar.lens", "com.google.android.googlequicksearchbox")
-        for (pkg in candidatePackages) {
-            val lensIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "image/jpeg"
-                putExtra(Intent.EXTRA_STREAM, imageUri)
-                setPackage(pkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            if (context.packageManager.resolveActivity(lensIntent, 0) != null) {
-                return try {
-                    context.startActivity(lensIntent)
-                    true
-                } catch (_: Exception) {
-                    false
-                }
-            }
-        }
-        return false
-    }
-
     fun showSelectionBox() {
         if (selectionBoxView == null) createSelectionBoxView()
         val v = selectionBoxView ?: return
@@ -1147,7 +1088,16 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             tvAiProcessingLabel.text = "Memproses dengan AI..."
             startDynamicAnimation(aiProgressCircle, aiProgressIcon)
 
-            AiRouterClient.askQuestion(prefs, q) { res ->
+            AiRouterClient.askQuestion(
+                prefs = prefs,
+                question = q,
+                onRetryNotice = { notice ->
+                    mainHandler.post {
+                        tvAiProcessingLabel.text = notice
+                        tvAiResponse.text = notice
+                    }
+                }
+            ) { res ->
                 mainHandler.post {
                     btnAiSubmit.isEnabled = true
                     stopDynamicAnimation(aiProgressCircle, aiProgressIcon)
