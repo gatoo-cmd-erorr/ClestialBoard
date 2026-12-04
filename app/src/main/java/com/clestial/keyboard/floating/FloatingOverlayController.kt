@@ -643,9 +643,46 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         }
 
         btnCropConfirm.setOnClickListener {
+            val loc = IntArray(2)
+            boxFrame.getLocationOnScreen(loc)
+            val cropLeft = loc[0].coerceAtLeast(0)
+            val cropTop = loc[1].coerceAtLeast(0)
+            val cropW = boxFrame.width
+            val cropH = boxFrame.height
             removeSelectionBoxOverlay()
-            Toast.makeText(context, "Fitur Scan Screenshot/Vision dinonaktifkan", Toast.LENGTH_SHORT).show()
-            showBubble()
+
+            val scanner = com.clestial.keyboard.autoanswer.AutoScannerService.instance
+            if (scanner == null) {
+                Toast.makeText(context, "Aktifkan Aksesibilitas Clestial untuk Circle Search", Toast.LENGTH_LONG).show()
+                showBubble()
+                return@setOnClickListener
+            }
+
+            scanner.captureSilentScreenOnce { fullBmp, errMsg ->
+                mainHandler.post {
+                    if (fullBmp == null) {
+                        Toast.makeText(context, errMsg ?: "Gagal mengambil layar untuk Circle Search", Toast.LENGTH_LONG).show()
+                        showBubble()
+                        return@post
+                    }
+                    val safeX = cropLeft.coerceIn(0, (fullBmp.width - 1).coerceAtLeast(0))
+                    val safeY = cropTop.coerceIn(0, (fullBmp.height - 1).coerceAtLeast(0))
+                    val safeW = cropW.coerceAtLeast(1).coerceAtMost(fullBmp.width - safeX)
+                    val safeH = cropH.coerceAtLeast(1).coerceAtMost(fullBmp.height - safeY)
+                    val cropped = try {
+                        if (safeW > 10 && safeH > 10) {
+                            Bitmap.createBitmap(fullBmp, safeX, safeY, safeW, safeH).also {
+                                if (it !== fullBmp && !fullBmp.isRecycled) fullBmp.recycle()
+                            }
+                        } else {
+                            fullBmp
+                        }
+                    } catch (_: Exception) {
+                        fullBmp
+                    }
+                    analyzeCroppedBitmapWith9Router(cropped)
+                }
+            }
         }
 
         selectionBoxView = boxRoot
@@ -661,20 +698,14 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val icon = popupView?.findViewById<View>(R.id.aiProgressIcon)
         val tvBadgeLabel = popupView?.findViewById<TextView>(R.id.tvAiProcessingLabel)
 
-        if (!AiRouterClient.hasConfiguredEndpoint(prefs)) {
-            tvAiResponse?.text = "Endpoint 9Router belum dikonfigurasi, memproses dengan OCR lokal..."
-            ScreenOcrProcessor.runLocalOcrFallback(context, bitmap, visionError = null)
-            return
-        }
-
-        tvAiResponse?.text = "Mengirim gambar ke AI 9Router Vision..."
+        tvAiResponse?.text = "Mengirim area seleksi ke Google Gemini Vision..."
         if (llBadge != null && circle != null && icon != null) {
             llBadge.visibility = View.VISIBLE
-            tvBadgeLabel?.text = "Scanning & Analisis Gambar..."
+            tvBadgeLabel?.text = "Circle Search Gemini..."
             startDynamicAnimation(circle, icon)
         }
         val base64Jpeg = ScreenOcrProcessor.bitmapToBase64Jpeg(bitmap)
-        AiRouterClient.askVision(prefs, base64Jpeg) { res ->
+        AiRouterClient.askGeminiScan(base64Jpeg) { res ->
             mainHandler.post {
                 stopDynamicAnimation(circle, icon)
                 llBadge?.visibility = View.GONE

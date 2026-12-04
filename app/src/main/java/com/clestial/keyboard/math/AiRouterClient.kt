@@ -767,6 +767,60 @@ object AiRouterClient {
         }.toString()
     }
 
+    /** Analisis gambar (Base64 JPEG) langsung via Cloudflare Worker /v1/gemini/scan (Google Gemini). */
+    fun askGeminiScan(
+        base64Jpeg: String,
+        prompt: String = FULLSCREEN_VISION_SCAN_PROMPT,
+        onDone: (TextAiResult) -> Unit
+    ) {
+        val cleanB64 = base64Jpeg.trim()
+        if (cleanB64.isEmpty()) {
+            onDone(TextAiResult(false, error = "Data gambar kosong."))
+            return
+        }
+        executor.execute {
+            val endpoint = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
+            val reqJson = buildGeminiScanPayload(cleanB64, prompt)
+            var conn: HttpURLConnection? = null
+            val result = try {
+                conn = openHttpConnection(endpoint).apply {
+                    requestMethod = "POST"
+                    readTimeout = 35_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "ClestialBoard/1.0")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(reqJson) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream
+                val respText = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+                if (code !in 200..299 || respText.isBlank()) {
+                    val err = try {
+                        JSONObject(respText).optString("error", "HTTP $code")
+                    } catch (_: Exception) {
+                        "HTTP $code"
+                    }
+                    TextAiResult(false, error = err)
+                } else {
+                    val text = try {
+                        val obj = JSONObject(respText)
+                        obj.optString("text", "").trim()
+                    } catch (_: Exception) {
+                        respText.trim()
+                    }
+                    if (text.isBlank()) TextAiResult(false, error = "Respons Gemini kosong")
+                    else TextAiResult(true, text = text)
+                }
+            } catch (e: Exception) {
+                TextAiResult(false, error = "Koneksi Gemini Vision gagal: ${e.message ?: "timeout"}")
+            } finally {
+                conn?.disconnect()
+            }
+            mainHandler.post { onDone(result) }
+        }
+    }
+
     /** Analisis gambar (Base64 JPEG) via endpoint 9Router / OpenAI-compatible Vision. */
     fun askVision(
         prefs: Prefs,

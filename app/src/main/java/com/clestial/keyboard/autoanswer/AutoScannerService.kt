@@ -591,7 +591,8 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
-        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5
+        val hasTextApiAuth = prefs.licenseJwtToken.isNotBlank() || prefs.chatGptApiKey.isNotBlank()
+        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5 || !hasTextApiAuth
         if (shouldUseSilentVision) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
@@ -664,6 +665,12 @@ class AutoScannerService : AccessibilityService() {
         stopGeneration()
         emitStatus(statusMessage)
         broadcastAutoSolveState(statusMessage, statusMessage, false)
+        mainHandler.post {
+            try {
+                Toast.makeText(this, statusMessage, Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun notifyFallbackBusy(msg: String) {
@@ -2555,6 +2562,10 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
             if (hasLargeImageView(node.getChild(i), screenWidth, screenHeight)) return true
         }
         return false
+    }
+
+    fun captureSilentScreenOnce(onResult: (Bitmap?, String?) -> Unit) {
+        captureSoftScreenBitmap(onResult)
     }
 
     private fun captureSoftScreenBitmap(onResult: (Bitmap?, String?) -> Unit) {

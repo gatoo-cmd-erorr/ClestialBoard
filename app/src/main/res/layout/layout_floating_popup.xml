@@ -250,7 +250,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Card 3: Circle Search (Disembunyikan - Vision dihapus) -->
+        <!-- Card 3: Circle Search -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardMenuCircleSearch"
             android:layout_width="match_parent"
@@ -258,7 +258,7 @@
             android:layout_marginBottom="8dp"
             android:clickable="true"
             android:focusable="true"
-            android:visibility="gone"
+            android:visibility="visible"
             app:cardBackgroundColor="#1E1E24"
             app:cardCornerRadius="16dp"
             app:cardElevation="0dp"
