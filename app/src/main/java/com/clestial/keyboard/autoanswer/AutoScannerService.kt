@@ -87,6 +87,19 @@ class AutoScannerService : AccessibilityService() {
         private const val EDIT_TEXT_FOCUS_DELAY_MS = 800L
         private const val AUTO_DEBOUNCE_MS = 1800L
         private const val PIN_BYPASS_COOLDOWN_MS = 2500L
+        private const val EXAM_FORMAT_RULES =
+            "Format wajib:\n" +
+                "[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n" +
+                "[KUNCI] <jawaban>\n" +
+                "Aturan khusus [KUNCI]:\n" +
+                "- PG: 1 huruf saja (misal A) | <alasan singkat>\n" +
+                "- PG_KOMPLEKS: semua huruf benar dipisah koma (misal A,C) | <alasan singkat>\n" +
+                "- BENAR_SALAH: WAJIB jawab SEMUA baris pernyataan berurutan dari atas ke bawah dipisah koma (misal 1:Benar, 2:Salah) | <alasan singkat>\n" +
+                "- ISIAN: WAJIB tulis jawaban beserta cara/penjelasan lengkap (jangan hanya hasil akhir). Jika soal hitungan/Matematika/IPA, gunakan format:\n" +
+                "Diketahui: ...\n" +
+                "Ditanya: ...\n" +
+                "Dijawab: <rumus, langkah perhitungan, dan hasil akhir>\n" +
+                "Jika soal teori/uraian, jelaskan alasan dan kesimpulannya secara runtut."
     }
 
     private lateinit var prefs: Prefs
@@ -870,11 +883,10 @@ class AutoScannerService : AccessibilityService() {
                 return@execute
             }
 
-            val formatRules = "Format wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>\nAturan khusus [KUNCI]:\n- PG: 1 huruf (misal A)\n- PG_KOMPLEKS: semua huruf benar dipisah koma (misal A,C)\n- BENAR_SALAH: WAJIB jawab SEMUA baris pernyataan berurutan dari atas ke bawah dipisah koma (misal 1:Benar, 2:Salah)\n- ISIAN: jawaban esai lengkap namun ringkas"
             val visionPrompt = if (isLongScreen) {
-                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\n$formatRules"
+                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\n$EXAM_FORMAT_RULES"
             } else {
-                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\n$formatRules"
+                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\n$EXAM_FORMAT_RULES"
             }
             val comboModel = AiRouterClient.resolveComboModel(prefs.chatGptModel)
             val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt, comboModel)
@@ -920,12 +932,12 @@ class AutoScannerService : AccessibilityService() {
         val apiKey = AiRouterClient.resolveEffectiveApiKey(prefs)
         val model = AiRouterClient.resolveComboModel(prefs.chatGptModel)
 
-        val userPrompt = "Baca soal ujian ini dan jawab singkat.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban> | <alasan singkat>\n(Untuk PG_KOMPLEKS pisahkan koma misal A,B; untuk BENAR_SALAH misal 1:Benar, 2:Salah)\n---\n${cleanText.take(2500)}"
+        val userPrompt = "Baca soal ujian ini dan jawab.\n$EXAM_FORMAT_RULES\n---\n${cleanText.take(2500)}"
         val payload = JSONObject().apply {
             put("model", model)
             put("stream", false)
             put("temperature", 0.2)
-            put("max_tokens", 350)
+            put("max_tokens", 600)
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")

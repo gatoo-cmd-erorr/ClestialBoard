@@ -1210,12 +1210,27 @@ Cek: ${solveResult.check}
                 emptyList()
             }
 
+            val afterKunciFull = if (clean.contains("[KUNCI]", ignoreCase = true)) {
+                clean.substringAfter("[KUNCI]")
+                    .replace(Regex("""(?i)\[TIPE\s*:[^\]]*\]\s*"""), "")
+                    .trim()
+            } else {
+                clean.replace(Regex("""(?i)\[TIPE\s*:[^\]]*\]\s*"""), "").trim()
+            }
+
+            val resolvedEssayText = if (resolvedType == ExamQuestionType.ISIAN) {
+                // Untuk esai/isian, pertahankan seluruh langkah multi-baris (Diketahui / Ditanya / Dijawab)
+                afterKunciFull.ifEmpty { kunciSegment }.ifEmpty { clean }
+            } else {
+                kunciSegment.ifEmpty { clean }
+            }
+
             ParsedAutoSolveReply(
                 type = resolvedType,
                 keyRaw = kunciSegment,
                 letters = letters,
                 trueFalseItems = tfItems,
-                essayText = kunciSegment.ifEmpty { clean }
+                essayText = resolvedEssayText
             )
         } catch (_: Exception) {
             ParsedAutoSolveReply(
@@ -1237,6 +1252,11 @@ Cek: ${solveResult.check}
         val clean = rawText.trim()
         if (clean.isEmpty()) return ""
         return try {
+            if (Regex("""(?i)\[TIPE\s*:\s*(?:ISIAN|URAIAN|ESAI|BENAR_SALAH|PG_KOMPLEKS)\]""").containsMatchIn(clean) ||
+                clean.contains("[KUNCI]", ignoreCase = true)
+            ) {
+                return clean
+            }
             if (Regex("""(?i)\[KUNCI\]\s*([A-E])\b""").containsMatchIn(clean)) {
                 return clean
             }
