@@ -669,6 +669,25 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
         }
     }
 
+    fun pasteFromClipboard(fallbackText: String = ""): Boolean {
+        val ic = currentInputConnection ?: return false
+        return try {
+            val pasted = ic.performContextMenuAction(android.R.id.paste)
+            if (pasted) {
+                true
+            } else {
+                val clean = fallbackText.trim()
+                if (clean.isEmpty()) return false
+                ic.beginBatchEdit()
+                val ok = ic.commitText(clean, 1)
+                ic.endBatchEdit()
+                ok
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun commitTextFromAutoSolve(text: String): Boolean {
         val clean = text.trim()
         if (clean.isEmpty()) return false

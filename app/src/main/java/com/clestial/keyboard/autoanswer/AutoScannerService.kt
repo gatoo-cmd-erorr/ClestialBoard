@@ -971,7 +971,12 @@ class AutoScannerService : AccessibilityService() {
 
         val parsed = AiRouterClient.parseAutoSolveReply(formattedReply)
         Log.d("AutoScannerService", "Parsed TIPE=${parsed.type}, letters=${parsed.letters}, tf=${parsed.trueFalseItems}")
-        val fallbackEssay = parsed.essayText.ifBlank { parsed.keyRaw }.ifBlank { formattedReply }.trim()
+        val fallbackEssay = parsed.essayText
+            .ifBlank { parsed.keyRaw }
+            .ifBlank { formattedReply }
+            .replace(Regex("""(?i)\[TIPE\s*:[^\]]*\]\s*"""), "")
+            .replace(Regex("""(?i)\[KUNCI\]\s*"""), "")
+            .trim()
 
         val root = rootInActiveWindow
         val nodes = if (root != null) collectNodesDeep(root) else emptyList()
@@ -1370,7 +1375,7 @@ class AutoScannerService : AccessibilityService() {
     }
 
     private fun performSetTextOrPaste(node: AccessibilityNodeInfo?, cleanText: String) {
-        // Selalu siapkan Clipboard terlebih dahulu agar ACTION_PASTE / paste IME siap dipakai WebView
+        // 1. Selalu siapkan Clipboard terlebih dahulu agar paste murni siap dipakai WebView
         copyAnswerToClipboard(cleanText)
 
         val activeNode = node ?: try {
@@ -1384,52 +1389,21 @@ class AutoScannerService : AccessibilityService() {
                 activeNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             } catch (_: Exception) {
             }
-            var setVerified = false
-            val cls = activeNode.className?.toString().orEmpty()
-            if (activeNode.isEditable || cls.contains("EditText", ignoreCase = true)) {
-                val setOk = try {
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
-                    }
-                    activeNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                } catch (_: Exception) {
-                    false
-                }
-                if (setOk) {
-                    setVerified = try {
-                        activeNode.refresh()
-                        val current = activeNode.text?.toString().orEmpty().trim()
-                        current.isNotEmpty() &&
-                            !current.contains("masukkan jawaban anda di sini", ignoreCase = true) &&
-                            current.contains(cleanText.take(6), ignoreCase = true)
-                    } catch (_: Exception) {
-                        false
-                    }
-                }
+            // 2. Prioritaskan paste murni via Accessibility ACTION_PASTE atau IME ContextMenu paste
+            val pasteOk = try {
+                activeNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+                false
             }
-            if (setVerified) {
-                Log.d("AutoScannerService", "ISIAN: ACTION_SET_TEXT terverifikasi (len=${cleanText.length})")
+            if (pasteOk) {
+                Log.i("AutoScannerService", "ISIAN: ACTION_PASTE berhasil (len=${cleanText.length})")
                 return
             }
-            val imeCommitted = ClestialIME.instance?.commitTextFromAutoSolve(cleanText) == true
-            if (imeCommitted) {
-                Log.d("AutoScannerService", "ISIAN: teks berhasil diketik via ClestialIME.commitTextFromAutoSolve (len=${cleanText.length})")
-                return
-            }
-
-            if (!setVerified) {
-                val pasteOk = try {
-                    activeNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                } catch (_: Exception) {
-                    false
-                }
-                Log.d("AutoScannerService", "ISIAN: ACTION_PASTE result=$pasteOk")
-            }
-        } else {
-            // Mode Blind (Pin Mode): AccessibilityNodeInfo kosong -> ketik via IME aktif (jawaban juga sudah ada di Clipboard)
-            val imeCommitted = ClestialIME.instance?.commitTextFromAutoSolve(cleanText) == true
-            Log.d("AutoScannerService", "ISIAN Blind: commitTextFromAutoSolve=$imeCommitted (len=${cleanText.length})")
         }
+
+        // 3. Fallback paste murni lewat ClestialIME (performContextMenuAction android.R.id.paste -> commitText)
+        val imePasted = ClestialIME.instance?.pasteFromClipboard(cleanText) == true
+        Log.i("AutoScannerService", "ISIAN: pasteFromClipboard=$imePasted (len=${cleanText.length})")
     }
 
     private fun fillEditableNodeSafely(
