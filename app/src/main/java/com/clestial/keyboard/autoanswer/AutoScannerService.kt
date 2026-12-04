@@ -973,20 +973,19 @@ class AutoScannerService : AccessibilityService() {
         isPinVisionFallback: Boolean = false
     ) {
         if (!isContinuousRunning) return
-        Log.d("AutoScannerService", "AI Reply (pinVision=$isPinVisionFallback): $formattedReply")
+        Log.i("AutoScannerService", "AI Reply (pinVision=$isPinVisionFallback): ${formattedReply.take(120)}")
         broadcastAutoSolveState("Auto-Solving...", formattedReply, true)
 
         val parsed = AiRouterClient.parseAutoSolveReply(formattedReply)
-        Log.d("AutoScannerService", "Parsed TIPE=${parsed.type}, letters=${parsed.letters}, tf=${parsed.trueFalseItems}")
+        val root = rootInActiveWindow
+        val nodes = if (root != null) collectNodesDeep(root) else emptyList()
+        Log.i("AutoScannerService", "Parsed TIPE=${parsed.type}, letters=${parsed.letters}, tf=${parsed.trueFalseItems}, nodes=${nodes.size}")
         val fallbackEssay = parsed.essayText
             .ifBlank { parsed.keyRaw }
             .ifBlank { formattedReply }
             .replace(Regex("""(?i)\[TIPE\s*:[^\]]*\]\s*"""), "")
             .replace(Regex("""(?i)\[KUNCI\]\s*"""), "")
             .trim()
-
-        val root = rootInActiveWindow
-        val nodes = if (root != null) collectNodesDeep(root) else emptyList()
 
         // Jika AccessibilityNodeInfo null/kosong (misal Mode Semat), langsung tembak buta tengah layar (50%, 50%) lalu paste/ketik
         if (root == null || nodes.isEmpty()) {
@@ -1632,7 +1631,7 @@ class AutoScannerService : AccessibilityService() {
             if (nextNode != null) {
                 val rect = Rect()
                 nextNode.getBoundsInScreen(rect)
-                Log.d("AutoScannerService", "clickNextButton: spatial node bounds=$rect screen=${screenWidth}x${screenHeight}")
+                Log.i("AutoScannerService", "clickNextButton: spatial node bounds=$rect screen=${screenWidth}x${screenHeight}")
                 clickChoiceNodeDirectOrGesture(nextNode) { ok ->
                     onOutcome(if (ok) NavActionResult.NEXT_CLICKED else NavActionResult.FAILED)
                 }
@@ -1647,7 +1646,7 @@ class AutoScannerService : AccessibilityService() {
             onOutcome(NavActionResult.FAILED)
             return
         }
-        Log.d("AutoScannerService", "clickNextButton: Blind Tap ($blindX, $blindY) screen=${screenWidth}x${screenHeight}")
+        Log.i("AutoScannerService", "clickNextButton: Blind Tap ($blindX, $blindY) screen=${screenWidth}x${screenHeight}")
         dispatchBlindTap(blindX, blindY) { ok ->
             onOutcome(if (ok) NavActionResult.NEXT_CLICKED else NavActionResult.FAILED)
         }
