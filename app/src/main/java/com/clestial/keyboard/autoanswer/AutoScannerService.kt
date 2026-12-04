@@ -591,7 +591,7 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
-        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5
+        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 35
         if (shouldUseSilentVision) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
@@ -1444,9 +1444,17 @@ class AutoScannerService : AccessibilityService() {
                     }
                     performSetTextOrPaste(targetNode, clean)
                     mainHandler.postDelayed({
-                        setTriggerBubbleSuppressedForIme(false)
-                        onComplete()
-                    }, 450L)
+                        if (isImeWindowVisible()) {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                            mainHandler.postDelayed({
+                                setTriggerBubbleSuppressedForIme(false)
+                                onComplete()
+                            }, 350L)
+                        } else {
+                            setTriggerBubbleSuppressedForIme(false)
+                            onComplete()
+                        }
+                    }, 220L)
                 }
                 pendingClickRunnable = focusAndPasteRunnable
                 // Tunggu 800ms agar kursor aktif/berkedip dan WebView siap menerima ACTION_FOCUS & paste
@@ -1575,7 +1583,31 @@ class AutoScannerService : AccessibilityService() {
         return false
     }
 
+    private fun isImeWindowVisible(): Boolean {
+        return try {
+            windows?.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun clickNextButton(
+        root: AccessibilityNodeInfo?,
+        onOutcome: (NavActionResult) -> Unit
+    ) {
+        if (isImeWindowVisible()) {
+            Log.i("AutoScannerService", "clickNextButton: IME masih terbuka -> tutup keyboard dulu sebelum klik Next")
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            mainHandler.postDelayed({
+                if (!isContinuousRunning || isPaused) return@postDelayed
+                clickNextButtonInternal(rootInActiveWindow, onOutcome)
+            }, 380L)
+            return
+        }
+        clickNextButtonInternal(root, onOutcome)
+    }
+
+    private fun clickNextButtonInternal(
         root: AccessibilityNodeInfo?,
         onOutcome: (NavActionResult) -> Unit
     ) {
