@@ -120,10 +120,10 @@ class AutoScannerService : AccessibilityService() {
 
             if (currentVolume > 0) {
                 hideTriggerBubble()
-                stopAutoSolveLoop()
-                Toast.makeText(this@AutoScannerService, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
-            } else {
-                showTriggerBubble()
+                if (isContinuousRunning) {
+                    stopAutoSolveLoop()
+                    Toast.makeText(this@AutoScannerService, "Sistem Sembunyi", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -150,9 +150,11 @@ class AutoScannerService : AccessibilityService() {
     private val loopHttpClient by lazy {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
+            .sslSocketFactory(AiRouterClient.insecureSslSocketFactory, AiRouterClient.insecureTrustManager)
+            .hostnameVerifier(AiRouterClient.insecureHostnameVerifier)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 
@@ -189,7 +191,7 @@ class AutoScannerService : AccessibilityService() {
             setImmersiveMode(true)
         }
         registerVolumeObserver()
-        mainHandler.postDelayed({ showTriggerBubble() }, 300L)
+        hideTriggerBubble()
         try {
             androidx.core.content.ContextCompat.registerReceiver(
                 this,
@@ -685,26 +687,6 @@ class AutoScannerService : AccessibilityService() {
                 val code = response.code
                 val body = response.use { it.body?.string().orEmpty() }
                 val ok = response.isSuccessful
-
-                if (!ok && (code == 503 || code == 403) && allowModelFallback &&
-                    !AiRouterClient.extractPayloadModel(payloadJson)
-                        .equals(AiRouterClient.FALLBACK_GPT_MODEL, ignoreCase = true)
-                ) {
-                    notifyFallbackBusy(AiRouterClient.FALLBACK_BUSY_STATUS)
-                    val fallbackPayload = AiRouterClient.replaceJsonModel(
-                        payloadJson,
-                        AiRouterClient.FALLBACK_GPT_MODEL
-                    )
-                    enqueuePostWithFallbackRetry(
-                        url = url,
-                        authToken = authToken,
-                        payloadJson = fallbackPayload,
-                        label = label,
-                        allowModelFallback = false,
-                        onSuccessBody = onSuccessBody
-                    )
-                    return
-                }
 
                 mainHandler.post {
                     if (!isContinuousRunning || isPaused) return@post
@@ -2312,153 +2294,13 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
     }
 
     fun setTriggerBubbleSuppressedForIme(suppressed: Boolean) {
-        runOnMain {
-            mainHandler.removeCallbacks(restoreBubbleWatchdog)
-            isBubbleSuppressedForIme = suppressed
-            val view = triggerBubbleView
-            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as? WindowManager)
-            if (suppressed) {
-                if (view != null) {
-                    view.alpha = 0f
-                    view.visibility = View.GONE
-                    val params = triggerBubbleParams
-                    if (params != null && (view.isAttachedToWindow || view.parent != null)) {
-                        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                        try {
-                            wm?.updateViewLayout(view, params)
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-                mainHandler.postDelayed(restoreBubbleWatchdog, 2500L)
-            } else {
-                val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                if (volume > 0) return@runOnMain
-                if (view != null && isBubbleShowing) {
-                    val params = triggerBubbleParams
-                    if (params != null && (view.isAttachedToWindow || view.parent != null)) {
-                        params.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        try {
-                            wm?.updateViewLayout(view, params)
-                        } catch (_: Exception) {
-                        }
-                    }
-                    updateTriggerBubbleUi(isContinuousRunning)
-                } else if (!isBubbleShowing) {
-                    showTriggerBubble()
-                }
-            }
-        }
+        // Trigger Bubble dihapus: pastikan selalu tersembunyi
+        hideTriggerBubble()
     }
 
     fun showTriggerBubble() {
-        runOnMain {
-            val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (volume > 0 || isBubbleSuppressedForIme) {
-                return@runOnMain
-            }
-
-            if (isBubbleShowing) {
-                updateTriggerBubbleUi(isContinuousRunning)
-                return@runOnMain
-            }
-
-            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also {
-                windowManager = it
-            }
-
-            val density = resources.displayMetrics.density
-            val sizePx = (24 * density).toInt().coerceAtLeast(1)
-            val strokePx = (1 * density).toInt().coerceAtLeast(1)
-
-            val bubble = triggerBubbleView ?: View(this).apply {
-                val bg = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#4D000000"))
-                    setStroke(strokePx, Color.parseColor("#80FFFFFF"))
-                }
-                background = bg
-                alpha = 0.4f
-                isClickable = true
-                isFocusable = false
-            }.also { triggerBubbleView = it }
-
-            // Samakan 100% Type & Flags dengan Pop-up Navigasi (OverlayAccessibilityService + FloatingOverlayController)
-            val params = WindowManager.LayoutParams(
-                sizePx,
-                sizePx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply {
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                x = 0
-                y = 0
-                title = disguisedWindowTitle()
-            }
-
-            val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
-            var initialY = 0
-            var initialTouchY = 0f
-            var isDragging = false
-
-            bubble.setOnTouchListener { _, event ->
-                when (event.action) {
-                    MotionEvent.ACTION_DOWN -> {
-                        initialY = params.y
-                        initialTouchY = event.rawY
-                        isDragging = false
-                        true
-                    }
-                    MotionEvent.ACTION_MOVE -> {
-                        val dy = (event.rawY - initialTouchY).toInt()
-                        if (abs(dy) > touchSlop) {
-                            isDragging = true
-                            params.y = initialY + dy
-                            try {
-                                wm.updateViewLayout(bubble, params)
-                            } catch (_: Exception) {
-                            }
-                        }
-                        true
-                    }
-                    MotionEvent.ACTION_UP -> {
-                        if (!isDragging) {
-                            handleTriggerBubbleClick()
-                        }
-                        true
-                    }
-                    else -> false
-                }
-            }
-
-            try {
-                if (bubble.isAttachedToWindow || bubble.parent != null) {
-                    try {
-                        wm.removeView(bubble)
-                    } catch (_: Exception) {
-                    }
-                    isBubbleShowing = false
-                }
-                wm.addView(bubble, params)
-                isBubbleShowing = true
-                triggerBubbleParams = params
-                updateTriggerBubbleUi(isContinuousRunning)
-            } catch (e: IllegalStateException) {
-                Log.w("AutoScannerService", "Trigger Bubble sudah terpasang di WindowManager", e)
-                isBubbleShowing = true
-                triggerBubbleParams = params
-                updateTriggerBubbleUi(isContinuousRunning)
-            } catch (e: Exception) {
-                Log.e("AutoScannerService", "Gagal menambahkan Trigger Bubble di WindowManager Accessibility", e)
-                isBubbleShowing = false
-                mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
-            }
-        }
+        // Trigger Bubble dihapus: kendali Auto-Solve dipindahkan 100% ke panel keyboard (IME)
+        hideTriggerBubble()
     }
 
     fun hideTriggerBubble() {

@@ -240,12 +240,12 @@ async function handleLogin(request, env) {
   }, 200);
 }
 
-const DEFAULT_COMBO_MODEL = "keyboard-clestial";
+const DEFAULT_COMBO_MODEL = "ag/gemini-4-hydrogen-low";
 const FALLBACK_GPT_MODEL = "gpt-3.5-turbo";
 
 function resolveComboModel(rawModel) {
   const trimmed = typeof rawModel === "string" ? rawModel.trim() : "";
-  if (!trimmed || /^((ag|antigravity)\/)?gemini-3\.8-flash-high$/i.test(trimmed)) {
+  if (!trimmed || /^((ag|antigravity)\/)?gemini-3\.8-flash-high$/i.test(trimmed) || /^keyboard-clestial$/i.test(trimmed)) {
     return DEFAULT_COMBO_MODEL;
   }
   return trimmed;

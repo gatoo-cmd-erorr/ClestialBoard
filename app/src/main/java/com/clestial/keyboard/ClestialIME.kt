@@ -122,7 +122,6 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
 
     override fun onShowInputRequested(flags: Int, configChange: Boolean): Boolean {
         if (!configChange) {
-            AutoScannerService.instance?.setTriggerBubbleSuppressedForIme(true)
             return true
         }
         return super.onShowInputRequested(flags, configChange)
@@ -130,17 +129,14 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
 
     override fun onWindowShown() {
         super.onWindowShown()
-        AutoScannerService.instance?.setTriggerBubbleSuppressedForIme(true)
     }
 
     override fun onWindowHidden() {
         super.onWindowHidden()
-        AutoScannerService.instance?.setTriggerBubbleSuppressedForIme(false)
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        AutoScannerService.instance?.setTriggerBubbleSuppressedForIme(true)
         trackedStart = info?.initialSelStart ?: -1
         trackedEnd = info?.initialSelEnd ?: -1
         keyboardView?.setHasSelection(trackedStart >= 0 && trackedEnd >= 0 && trackedStart != trackedEnd)
@@ -485,6 +481,12 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
         ic.commitText(text, 1)
         refreshAutoShift()
         refreshSuggestions()
+    }
+
+    /** Sembunyikan keyboard otomatis saat Auto-Solve dimulai dari panel keyboard. */
+    override fun onRequestHideKeyboard() {
+        requestHideSelf(0)
+        hideWindow()
     }
 
     /** Aksi dari panel kontrol kursor: gerak kursor, pilih, salin, tempel, potong. */

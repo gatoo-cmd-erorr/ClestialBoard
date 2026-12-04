@@ -10,7 +10,15 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
 import java.util.concurrent.Executors
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 /**
  * Klien AI untuk terhubung ke proxy tipis 9router (tanpa menyimpan API key di klien Android).
@@ -19,11 +27,36 @@ import java.util.concurrent.Executors
  */
 object AiRouterClient {
 
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 30_000
-    private const val MAX_RETRIES = 1
+    private const val CONNECT_TIMEOUT_MS = 15_000
+    private const val READ_TIMEOUT_MS = 15_000
+    private const val MAX_RETRIES = 0
     private const val RATE_WINDOW_MS = 60_000L
     private const val MAX_PER_MINUTE = 10
+
+    val insecureTrustManager: X509TrustManager = object : X509TrustManager {
+        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    val insecureSslSocketFactory: SSLSocketFactory by lazy {
+        SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(insecureTrustManager), SecureRandom())
+        }.socketFactory
+    }
+
+    val insecureHostnameVerifier: HostnameVerifier = HostnameVerifier { _, _ -> true }
+
+    private fun openHttpConnection(url: String): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = READ_TIMEOUT_MS
+        if (conn is HttpsURLConnection) {
+            conn.sslSocketFactory = insecureSslSocketFactory
+            conn.hostnameVerifier = insecureHostnameVerifier
+        }
+        return conn
+    }
 
     const val FULLSCREEN_VISION_SCAN_PROMPT =
         "Baca soal dan paragraf panjang dari gambar full screen ini, abaikan tombol navigasi. Jawab soal dengan format [KUNCI] X"
@@ -42,7 +75,8 @@ object AiRouterClient {
         val trimmed = model?.trim().orEmpty()
         if (trimmed.isEmpty() ||
             trimmed.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
-            trimmed.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+            trimmed.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true) ||
+            trimmed.equals("keyboard-clestial", ignoreCase = true)
         ) {
             return Prefs.DEFAULT_CHATGPT_MODEL
         }
@@ -553,10 +587,8 @@ object AiRouterClient {
         executor.execute {
             var conn: HttpURLConnection? = null
             val out = try {
-                conn = (URL(modelsUrl).openConnection() as HttpURLConnection).apply {
+                conn = openHttpConnection(modelsUrl).apply {
                     requestMethod = "GET"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("User-Agent", "ClestialBoard/1.0")
                     if (apiKey.isNotEmpty()) {
@@ -998,10 +1030,8 @@ Cek: ${solveResult.check}
         for (attempt in 0..MAX_RETRIES) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                conn = openHttpConnection(endpoint).apply {
                     requestMethod = "POST"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 }
@@ -1076,18 +1106,8 @@ Cek: ${solveResult.check}
         jsonBody: String,
         onRetryNotice: ((String) -> Unit)? = null
     ): TextAiResult {
-        val (statusCode, firstResult) = executePostChatGptAttempt(endpoint, apiKey, jsonBody)
-        if ((statusCode == 503 || statusCode == 403) &&
-            !extractPayloadModel(jsonBody).equals(FALLBACK_GPT_MODEL, ignoreCase = true)
-        ) {
-            mainHandler.post {
-                onRetryNotice?.invoke(FALLBACK_BUSY_STATUS)
-                onFallbackNoticeListener?.invoke(FALLBACK_BUSY_STATUS)
-            }
-            val fallbackBody = replaceJsonModel(jsonBody, FALLBACK_GPT_MODEL)
-            return executePostChatGptAttempt(endpoint, apiKey, fallbackBody).second
-        }
-        return firstResult
+        // Tanpa retry / fallback wait 503/403 agar error langsung tampil cepat di panel keyboard
+        return executePostChatGptAttempt(endpoint, apiKey, jsonBody).second
     }
 
     private fun executePostChatGptAttempt(
@@ -1100,10 +1120,8 @@ Cek: ${solveResult.check}
         for (attempt in 0..MAX_RETRIES) {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                conn = openHttpConnection(endpoint).apply {
                     requestMethod = "POST"
-                    connectTimeout = CONNECT_TIMEOUT_MS
-                    readTimeout = READ_TIMEOUT_MS
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
                     setRequestProperty("Accept", "application/json")

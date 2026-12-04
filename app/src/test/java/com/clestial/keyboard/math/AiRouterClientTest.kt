@@ -10,15 +10,16 @@ import org.junit.Test
 class AiRouterClientTest {
 
     @Test
-    fun defaultModel_isKeyboardClestialCombo() {
-        assertEquals("keyboard-clestial", Prefs.DEFAULT_CHATGPT_MODEL)
+    fun defaultModel_isGemini4HydrogenLow() {
+        assertEquals("ag/gemini-4-hydrogen-low", Prefs.DEFAULT_CHATGPT_MODEL)
     }
 
     @Test
     fun resolveComboModel_migratesLegacyAndEmptyToCombo() {
-        assertEquals("keyboard-clestial", AiRouterClient.resolveComboModel(""))
-        assertEquals("keyboard-clestial", AiRouterClient.resolveComboModel("ag/gemini-3.8-flash-high"))
-        assertEquals("keyboard-clestial", AiRouterClient.resolveComboModel("antigravity/gemini-3.8-flash-high"))
+        assertEquals("ag/gemini-4-hydrogen-low", AiRouterClient.resolveComboModel(""))
+        assertEquals("ag/gemini-4-hydrogen-low", AiRouterClient.resolveComboModel("ag/gemini-3.8-flash-high"))
+        assertEquals("ag/gemini-4-hydrogen-low", AiRouterClient.resolveComboModel("antigravity/gemini-3.8-flash-high"))
+        assertEquals("ag/gemini-4-hydrogen-low", AiRouterClient.resolveComboModel("keyboard-clestial"))
         assertEquals("gpt-3.5-turbo", AiRouterClient.resolveComboModel("gpt-3.5-turbo"))
     }
 

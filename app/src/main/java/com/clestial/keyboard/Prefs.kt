@@ -38,7 +38,8 @@ class Prefs(context: Context) {
         }
         val curModel = readString(KEY_CHATGPT_MODEL, "").trim()
         if (curModel.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
-            curModel.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+            curModel.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true) ||
+            curModel.equals("keyboard-clestial", ignoreCase = true)
         ) {
             sp.edit().putString(KEY_CHATGPT_MODEL, DEFAULT_CHATGPT_MODEL).apply()
         }
@@ -224,13 +225,14 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_CHATGPT_API_KEY, value.trim()).apply()
         }
 
-    /** Model Combo 9Router / AI yang dipilih (default: keyboard-clestial). */
+    /** Model Combo 9Router / AI yang dipilih (default: ag/gemini-4-hydrogen-low). */
     var chatGptModel: String
         get() {
             val saved = readString(KEY_CHATGPT_MODEL, DEFAULT_CHATGPT_MODEL)
             return if (
                 saved.equals("ag/gemini-3.8-flash-high", ignoreCase = true) ||
-                saved.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true)
+                saved.equals("antigravity/gemini-3.8-flash-high", ignoreCase = true) ||
+                saved.equals("keyboard-clestial", ignoreCase = true)
             ) {
                 DEFAULT_CHATGPT_MODEL
             } else {
@@ -563,7 +565,7 @@ class Prefs(context: Context) {
         private const val KEY_CHATGPT_MODEL = "chatgpt_model"
         private const val KEY_CHATGPT_ENDPOINT = "chatgpt_endpoint"
         private const val KEY_LICENSE_JWT_TOKEN = "license_jwt_token"
-        const val DEFAULT_CHATGPT_MODEL = "keyboard-clestial"
+        const val DEFAULT_CHATGPT_MODEL = "ag/gemini-4-hydrogen-low"
         const val DEFAULT_CHATGPT_ENDPOINT = "https://celestial-api.lammaganteng.workers.dev/v1/chat/completions"
         const val KEY_FLOATING_ENABLED = "floating_enabled"
         const val KEY_FLOATING_OPACITY = "floating_opacity"

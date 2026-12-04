@@ -189,6 +189,9 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
         /** Ganti teks yang diblok (atau seluruh isi kolom bila tidak ada blok) dengan [text]. */
         fun onReplaceFieldText(text: String)
+
+        /** Sembunyikan keyboard saat Auto-Solve berjalan di latar belakang. */
+        fun onRequestHideKeyboard()
     }
 
     var listener: Listener? = null
@@ -909,6 +912,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
             } else {
                 updateAutoSolveUiState(isRunning = true, statusText = "Auto-Solving...")
                 service.startAutoSolveLoop()
+                listener?.onRequestHideKeyboard()
             }
         }
 
