@@ -153,8 +153,8 @@ class AutoScannerService : AccessibilityService() {
             .sslSocketFactory(AiRouterClient.insecureSslSocketFactory, AiRouterClient.insecureTrustManager)
             .hostnameVerifier(AiRouterClient.insecureHostnameVerifier)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
             .build()
     }
 

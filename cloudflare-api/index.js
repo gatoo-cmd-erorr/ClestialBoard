@@ -493,15 +493,13 @@ async function handleGeminiScan(request, env) {
       ]
     : finalPrompt;
 
-  const initialRouterModel = resolveComboModel(body?.model);
-  const routerModelsToTry = initialRouterModel === FALLBACK_GPT_MODEL
-    ? [FALLBACK_GPT_MODEL]
-    : [initialRouterModel, FALLBACK_GPT_MODEL];
+  const routerModelsToTry = [resolveComboModel(body?.model)];
 
   let lastRouterStatus = 502;
   for (const routerModel of routerModelsToTry) {
     const openAiBody = {
       model: routerModel,
+      stream: true,
       temperature: 0.0,
       messages: [
         { role: "user", content: userContent }
@@ -517,13 +515,33 @@ async function handleGeminiScan(request, env) {
     }
 
     lastRouterStatus = routerRes.status;
-    let routerData;
+    const rawRouterText = await routerRes.text();
+    let routerData = null;
     try {
-      routerData = await routerRes.json();
+      routerData = JSON.parse(rawRouterText);
     } catch (e) {
-      lastErrorMsg = `Fallback 9Router bukan JSON (HTTP ${routerRes.status})`;
-      if (routerRes.status === 503 || routerRes.status === 403) continue;
-      break;
+      // Handle SSE stream responses (data: {...}) if upstream ignores stream: false
+      const ssePieces = [];
+      for (const line of rawRouterText.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payloadStr = trimmed.slice(5).trim();
+        if (!payloadStr || payloadStr === "[DONE]") continue;
+        try {
+          const chunk = JSON.parse(payloadStr);
+          const delta = chunk?.choices?.[0]?.delta?.content;
+          const msg = chunk?.choices?.[0]?.message?.content;
+          if (typeof delta === "string") ssePieces.push(delta);
+          else if (typeof msg === "string") ssePieces.push(msg);
+        } catch (_) {}
+      }
+      if (ssePieces.length > 0) {
+        routerData = { choices: [{ message: { content: ssePieces.join("") } }] };
+      } else {
+        lastErrorMsg = `Fallback 9Router bukan JSON (HTTP ${routerRes.status}): ${rawRouterText.slice(0, 180)}`;
+        if (routerRes.status === 503 || routerRes.status === 403) continue;
+        break;
+      }
     }
 
     if (!routerRes.ok || routerData?.error) {
