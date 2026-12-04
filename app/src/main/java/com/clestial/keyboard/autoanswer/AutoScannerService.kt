@@ -591,8 +591,7 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
-        val hasTextApiAuth = prefs.licenseJwtToken.isNotBlank() || prefs.chatGptApiKey.isNotBlank()
-        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5 || !hasTextApiAuth
+        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 5
         if (shouldUseSilentVision) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
@@ -937,41 +936,28 @@ class AutoScannerService : AccessibilityService() {
             return
         }
         val currentStem = extractQuestionStem(cleanText)
-        val endpoint = AiRouterClient.resolveChatCompletionsEndpoint(prefs.chatGptEndpoint)
-        val apiKey = AiRouterClient.resolveEffectiveApiKey(prefs)
-        val model = AiRouterClient.resolveComboModel(prefs.chatGptModel)
-
-        val userPrompt = "Baca soal ujian ini dan jawab.\n$EXAM_FORMAT_RULES\n---\n${cleanText.take(2500)}"
+        val jwt = prefs.licenseJwtToken.trim()
+        val prompt = "Baca soal ujian ini dan jawab.\n$EXAM_FORMAT_RULES"
         val payload = JSONObject().apply {
-            put("model", model)
-            put("stream", false)
-            put("temperature", 0.2)
-            put("max_tokens", 600)
-            put("messages", JSONArray().apply {
-                put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", "Kamu asisten pengolah soal ujian. Jawab HANYA sesuai format [TIPE: ...] dan [KUNCI] ... | ...")
-                })
-                put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", userPrompt)
-                })
-            })
+            put("text", cleanText.take(2500))
+            put("prompt", prompt)
         }.toString()
 
+        broadcastAutoSolveState("Gemini API (Teks)...", null, true)
         enqueuePostWithFallbackRetry(
-            url = endpoint,
-            authToken = apiKey,
+            url = GEMINI_SCAN_URL,
+            authToken = jwt,
             payloadJson = payload,
-            label = "API Chat"
+            label = "Gemini API"
         ) { body ->
             val extracted = try {
-                AiRouterClient.parseChatCompletionBody(body).text
+                val t = body.trim()
+                if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
             } catch (_: Exception) {
-                ""
+                body.trim()
             }
             if (extracted.isBlank()) {
-                stopLoopWithError("Respons API Chat kosong")
+                stopLoopWithError("Respons Gemini API kosong")
             } else {
                 if (currentStem.length >= 20) {
                     lastQuestionText = currentStem
