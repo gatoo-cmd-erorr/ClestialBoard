@@ -1427,10 +1427,6 @@ class AutoScannerService : AccessibilityService() {
             }
         } else {
             // Mode Blind (Pin Mode): AccessibilityNodeInfo kosong -> ketik via IME aktif (jawaban juga sudah ada di Clipboard)
-            if (setVerified) {
-                Log.d("AutoScannerService", "ISIAN: ACTION_SET_TEXT terverifikasi (len=${cleanText.length})")
-                return
-            }
             val imeCommitted = ClestialIME.instance?.commitTextFromAutoSolve(cleanText) == true
             Log.d("AutoScannerService", "ISIAN Blind: commitTextFromAutoSolve=$imeCommitted (len=${cleanText.length})")
         }
