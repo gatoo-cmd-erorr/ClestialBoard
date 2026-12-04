@@ -674,7 +674,10 @@ class ClestialIME : InputMethodService(), ClestialKeyboardView.Listener {
         if (clean.isEmpty()) return false
         val ic = currentInputConnection ?: return false
         return try {
-            ic.commitText(clean, 1)
+            ic.beginBatchEdit()
+            val ok = ic.commitText(clean, 1)
+            ic.endBatchEdit()
+            ok
         } catch (_: Exception) {
             false
         }

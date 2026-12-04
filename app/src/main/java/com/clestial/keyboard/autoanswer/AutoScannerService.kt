@@ -870,10 +870,11 @@ class AutoScannerService : AccessibilityService() {
                 return@execute
             }
 
+            val formatRules = "Format wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>\nAturan khusus [KUNCI]:\n- PG: 1 huruf (misal A)\n- PG_KOMPLEKS: semua huruf benar dipisah koma (misal A,C)\n- BENAR_SALAH: WAJIB jawab SEMUA baris pernyataan berurutan dari atas ke bawah dipisah koma (misal 1:Benar, 2:Salah)\n- ISIAN: jawaban esai lengkap namun ringkas"
             val visionPrompt = if (isLongScreen) {
-                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
+                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\n$formatRules"
             } else {
-                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\nFormat wajib:\n[TIPE: PG|PG_KOMPLEKS|BENAR_SALAH|ISIAN]\n[KUNCI] <jawaban lengkap> | <alasan singkat>"
+                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, berikan jawaban esai yang lengkap namun ringkas.\n$formatRules"
             }
             val comboModel = AiRouterClient.resolveComboModel(prefs.chatGptModel)
             val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt, comboModel)
@@ -1406,19 +1407,32 @@ class AutoScannerService : AccessibilityService() {
                     }
                 }
             }
+            if (setVerified) {
+                Log.d("AutoScannerService", "ISIAN: ACTION_SET_TEXT terverifikasi (len=${cleanText.length})")
+                return
+            }
+            val imeCommitted = ClestialIME.instance?.commitTextFromAutoSolve(cleanText) == true
+            if (imeCommitted) {
+                Log.d("AutoScannerService", "ISIAN: teks berhasil diketik via ClestialIME.commitTextFromAutoSolve (len=${cleanText.length})")
+                return
+            }
+
             if (!setVerified) {
                 val pasteOk = try {
                     activeNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 } catch (_: Exception) {
                     false
                 }
-                if (!pasteOk) {
-                    ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
-                }
+                Log.d("AutoScannerService", "ISIAN: ACTION_PASTE result=$pasteOk")
             }
         } else {
             // Mode Blind (Pin Mode): AccessibilityNodeInfo kosong -> ketik via IME aktif (jawaban juga sudah ada di Clipboard)
-            ClestialIME.instance?.commitTextFromAutoSolve(cleanText)
+            if (setVerified) {
+                Log.d("AutoScannerService", "ISIAN: ACTION_SET_TEXT terverifikasi (len=${cleanText.length})")
+                return
+            }
+            val imeCommitted = ClestialIME.instance?.commitTextFromAutoSolve(cleanText) == true
+            Log.d("AutoScannerService", "ISIAN Blind: commitTextFromAutoSolve=$imeCommitted (len=${cleanText.length})")
         }
     }
 
@@ -1461,8 +1475,8 @@ class AutoScannerService : AccessibilityService() {
                     performSetTextOrPaste(targetNode, clean)
                     mainHandler.postDelayed({
                         setTriggerBubbleSuppressedForIme(false)
-                    }, 350L)
-                    onComplete()
+                        onComplete()
+                    }, 450L)
                 }
                 pendingClickRunnable = focusAndPasteRunnable
                 // Tunggu 800ms agar kursor aktif/berkedip dan WebView siap menerima ACTION_FOCUS & paste
