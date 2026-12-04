@@ -1041,12 +1041,6 @@ class AutoScannerService : AccessibilityService() {
 
             AiRouterClient.ExamQuestionType.PG -> {
                 val editableNode = findEditableNode(root)
-                if ((editableNode != null || isPinVisionFallback) && !hasChoiceWidgets(root)) {
-                    fillEditableNodeSafely(editableNode, fallbackEssay) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                    }
-                    return
-                }
                 val singleLetter = parsed.letters.firstOrNull()
                 val targetNode = findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
                 if (targetNode != null) {
@@ -1057,8 +1051,8 @@ class AutoScannerService : AccessibilityService() {
                             abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                         }
                     }
-                } else if (isPinVisionFallback && fallbackEssay.isNotEmpty()) {
-                    fillEditableNodeSafely(null, fallbackEssay) {
+                } else if (editableNode != null && fallbackEssay.isNotEmpty()) {
+                    fillEditableNodeSafely(editableNode, fallbackEssay) {
                         mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                     }
                 } else {
@@ -2156,9 +2150,18 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
             for (i in 0 until nodes.size - 1) {
                 val cur = nodes[i].text.trim()
                 if (cur.equals(upper.toString(), ignoreCase = true) || cur.equals("$upper.", ignoreCase = true)) {
-                    return nodes[i + 1]
+                    val next = nodes[i + 1]
+                    if (kotlin.math.abs(next.bounds.centerY() - nodes[i].bounds.centerY()) <= 90) {
+                        return next
+                    }
+                    return nodes[i]
                 }
             }
+
+            nodes.firstOrNull {
+                val t = it.text.trim()
+                t.equals(upper.toString(), ignoreCase = true) || t.equals("$upper.", ignoreCase = true)
+            }?.let { return it }
         }
 
         if (cleanOptText.length >= 2) {
