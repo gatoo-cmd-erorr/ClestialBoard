@@ -1276,10 +1276,17 @@ class AutoScannerService : AccessibilityService() {
         clickNextButton(root) { outcome ->
             if (!isContinuousRunning || isPaused) return@clickNextButton
             when (outcome) {
-                NavActionResult.NEXT_CLICKED -> scheduleNextLoopStep(2000L)
+                NavActionResult.NEXT_CLICKED -> {
+                    val delayMs = resolveClickDelayMs().coerceAtLeast(600L)
+                    Log.i("AutoScannerService", "proceedToNextOrFinish: jeda ${delayMs}ms sebelum soal berikutnya")
+                    if (delayMs >= 3000L) {
+                        broadcastAutoSolveState("Jeda ${formatDelay(delayMs)} sebelum soal berikutnya...", null, true)
+                    }
+                    scheduleNextLoopStep(delayMs)
+                }
                 NavActionResult.SUBMIT_CLICKED -> {
                     isContinuousRunning = false
-                    broadcastAutoSolveState("Selesai! (Dikumpulkan)", null, false)
+                    broadcastAutoSolveState("Selesai! Cek ulang sebelum Kumpulkan.", null, false)
                 }
                 NavActionResult.FAILED -> {
                     isContinuousRunning = false
@@ -1640,24 +1647,18 @@ class AutoScannerService : AccessibilityService() {
         val minNextY = screenHeight * 0.90f       // Zona wajib Next (>): Y > 90%
 
         if (root != null) {
-            // Soal terakhir: cari teks "Kumpulkan" di area bawah (X sekitar 50%, Y > 85% / bar bawah) dan klik itu
+            // Soal terakhir: JANGAN otomatis klik "Kumpulkan" agar user bisa crosscheck dulu sebelum submit
             val submitBtn = findBottomSubmitKumpulkanNode(root, screenWidth, screenHeight)
             if (submitBtn != null) {
-                Log.d("AutoScannerService", "clickNextButton: tombol Kumpulkan ditemukan di area bawah")
-                clickChoiceNodeDirectOrGesture(submitBtn) { ok ->
-                    onOutcome(if (ok) NavActionResult.SUBMIT_CLICKED else NavActionResult.FAILED)
-                }
+                Log.i("AutoScannerService", "clickNextButton: tombol Kumpulkan terdeteksi -> berhenti untuk crosscheck manual")
+                onOutcome(NavActionResult.SUBMIT_CLICKED)
                 return
             }
 
             val nodes = collectNodesDeep(root)
             if (isLastQuestionScreen(nodes)) {
-                val submitX = (screenWidth * 0.50f).coerceIn(1f, (screenWidth - 1).coerceAtLeast(1).toFloat())
-                val submitY = (screenHeight * 0.855f).coerceIn(1f, (screenHeight - 1).coerceAtLeast(1).toFloat())
-                Log.d("AutoScannerService", "clickNextButton: soal terakhir terdeteksi -> tap Kumpulkan ($submitX, $submitY)")
-                dispatchBlindTap(submitX, submitY) { ok ->
-                    onOutcome(if (ok) NavActionResult.SUBMIT_CLICKED else NavActionResult.FAILED)
-                }
+                Log.i("AutoScannerService", "clickNextButton: soal terakhir terdeteksi -> berhenti untuk crosscheck manual")
+                onOutcome(NavActionResult.SUBMIT_CLICKED)
                 return
             }
 

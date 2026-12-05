@@ -1426,6 +1426,36 @@
                             android:textSize="10sp" />
 
                         <androidx.appcompat.widget.AppCompatButton
+                            android:id="@+id/btnDelay5"
+                            android:layout_width="wrap_content"
+                            android:layout_height="26dp"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_floating_pill"
+                            android:minHeight="0dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="7dp"
+                            android:stateListAnimator="@null"
+                            android:text="5s"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp" />
+
+                        <androidx.appcompat.widget.AppCompatButton
+                            android:id="@+id/btnDelay10"
+                            android:layout_width="wrap_content"
+                            android:layout_height="26dp"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_floating_pill"
+                            android:minHeight="0dp"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="7dp"
+                            android:stateListAnimator="@null"
+                            android:text="10s"
+                            android:textAllCaps="false"
+                            android:textColor="#CBD5E1"
+                            android:textSize="10sp" />
+
+                        <androidx.appcompat.widget.AppCompatButton
                             android:id="@+id/btnDelayRandom"
                             android:layout_width="wrap_content"
                             android:layout_height="26dp"

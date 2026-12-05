@@ -1643,6 +1643,8 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val btnD1 = popup.findViewById<Button>(R.id.btnDelay1)
         val btnD2 = popup.findViewById<Button>(R.id.btnDelay2)
         val btnD3 = popup.findViewById<Button>(R.id.btnDelay3)
+        val btnD5 = popup.findViewById<Button>(R.id.btnDelay5)
+        val btnD10 = popup.findViewById<Button>(R.id.btnDelay10)
         val btnDRandom = popup.findViewById<Button>(R.id.btnDelayRandom)
         val btnTriggerScreenAnswer = popup.findViewById<Button>(R.id.btnTriggerScreenAnswer)
         val tvAutoStatus = popup.findViewById<TextView>(R.id.tvAutoAnswerStatus)
@@ -1715,6 +1717,8 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             btnD1 to 1500,
             btnD2 to 2000,
             btnD3 to 3000,
+            btnD5 to 5000,
+            btnD10 to 10000,
             btnDRandom to Prefs.DELAY_RANDOM
         )
         fun updateDelayUI() {
