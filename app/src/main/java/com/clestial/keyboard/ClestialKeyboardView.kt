@@ -668,7 +668,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
             barH = dp(if (landscape) 28f else 38f)
             topExtra = trHeaderHeight(landscape)
         } else {
-            barH = if (toolsOn || suggestOn) dp(if (landscape) 32f else 40f) else 0f
+            barH = if (toolsOn || suggestOn) dp(if (landscape) 26f else 32f) else 0f
             topExtra = barH
         }
     }
@@ -790,13 +790,30 @@ class ClestialKeyboardView(context: Context) : View(context) {
     }
 
     private var toolsExpanded = false
+    private var toolsExpandAnim = 0f
+    private var toolsAnimator: android.animation.ValueAnimator? = null
+
+    private fun toggleToolsExpanded() {
+        toolsExpanded = !toolsExpanded
+        val target = if (toolsExpanded) 1f else 0f
+        toolsAnimator?.cancel()
+        toolsAnimator = android.animation.ValueAnimator.ofFloat(toolsExpandAnim, target).apply {
+            duration = 220L
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener { anim ->
+                toolsExpandAnim = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
 
     /** Kotak ke-[index] di bilah Tools, tersebar rapi bergaya bilah alat iOS. */
     private fun toolSlotRect(index: Int, top: Float, bottom: Float): RectF? {
         val count = visibleToolSlots().size
         if (count <= 0 || index >= count) return null
         val margin = dp(16f)
-        val side = ((bottom - top) - dp(8f)).coerceAtLeast(dp(24f))
+        val side = ((bottom - top) - dp(6f)).coerceAtLeast(dp(20f))
         val span = (width - 2 * margin - side).coerceAtLeast(0f)
         val left = if (count == 1) margin else margin + index * (span / (count - 1).coerceAtLeast(1))
         val cy = (top + bottom) / 2f
@@ -807,7 +824,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
     private fun visibleToolSlots(): List<Int> {
         val list = ArrayList<Int>(10)
         list.add(99)
-        if (toolsExpanded) {
+        if (toolsExpanded || toolsExpandAnim > 0.01f) {
             for (i in 0 until TOOLS_PLACEHOLDER_COUNT) {
                 if (toolIcon(i) != null) list.add(i)
             }
@@ -820,6 +837,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
      */
     private fun drawToolsBar(canvas: Canvas, top: Float, bottom: Float) {
         val slots = visibleToolSlots()
+        val menuRect = toolSlotRect(0, top, bottom)
         slots.forEachIndexed { idx, slot ->
             val rect = toolSlotRect(idx, top, bottom) ?: return@forEachIndexed
             if (toolPressed && toolDownSlot == slot) {
@@ -840,7 +858,11 @@ class ClestialKeyboardView(context: Context) : View(context) {
                 return@forEachIndexed
             }
             val res = toolIcon(slot) ?: return@forEachIndexed
-            drawIconAt(canvas, rect.centerX(), rect.centerY(), res, rect.height() * 0.62f)
+            val t = toolsExpandAnim.coerceIn(0f, 1f)
+            val startX = menuRect?.centerX() ?: rect.centerX()
+            val drawX = startX + (rect.centerX() - startX) * t
+            val iconSize = rect.height() * 0.62f * (0.6f + 0.4f * t)
+            drawIconAt(canvas, drawX, rect.centerY(), res, iconSize)
         }
     }
 
@@ -872,10 +894,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     private fun openTool(slot: Int) {
         when (slot) {
-            99 -> {
-                toolsExpanded = !toolsExpanded
-                invalidate()
-            }
+            99 -> toggleToolsExpanded()
             0 -> openClipboard()
             1 -> openEdit()
             2 -> openResize()
