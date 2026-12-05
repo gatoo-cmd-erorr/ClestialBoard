@@ -1389,13 +1389,24 @@ class AutoScannerService : AccessibilityService() {
                 activeNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             } catch (_: Exception) {
             }
-            // 2. Prioritaskan paste murni via Accessibility ACTION_PASTE atau IME ContextMenu paste
+            // 2. Prioritaskan paste murni via Accessibility ACTION_PASTE
             val pasteOk = try {
                 activeNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             } catch (_: Exception) {
                 false
             }
-            if (pasteOk) {
+            val populatedAfterPaste = if (pasteOk) {
+                try {
+                    activeNode.refresh()
+                    val t = activeNode.text?.toString()?.trim().orEmpty()
+                    t.isNotEmpty() && !t.contains("masukkan jawaban", ignoreCase = true)
+                } catch (_: Exception) {
+                    false
+                }
+            } else {
+                false
+            }
+            if (populatedAfterPaste) {
                 Log.i("AutoScannerService", "ISIAN: ACTION_PASTE berhasil (len=${cleanText.length})")
                 return
             }
@@ -1404,6 +1415,16 @@ class AutoScannerService : AccessibilityService() {
         // 3. Fallback paste murni lewat ClestialIME (performContextMenuAction android.R.id.paste -> commitText)
         val imePasted = ClestialIME.instance?.pasteFromClipboard(cleanText) == true
         Log.i("AutoScannerService", "ISIAN: pasteFromClipboard=$imePasted (len=${cleanText.length})")
+        if (!imePasted && activeNode != null) {
+            try {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
+                }
+                val setOk = activeNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                Log.i("AutoScannerService", "ISIAN: ACTION_SET_TEXT=$setOk (len=${cleanText.length})")
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun fillEditableNodeSafely(
