@@ -192,8 +192,12 @@ class AutoScannerService : AccessibilityService() {
         val usedNodeAction: Boolean
     )
 
+    @Volatile
+    private var isServiceBound = false
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        isServiceBound = true
         instance = this
         prefs = Prefs(this)
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -413,6 +417,9 @@ class AutoScannerService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: Intent?): Boolean {
+        isServiceBound = false
+        if (instance === this) instance = null
+        mainHandler.removeCallbacksAndMessages(null)
         unregisterVolumeObserver()
         hideTriggerBubble()
         setImmersiveMode(false)
@@ -420,6 +427,8 @@ class AutoScannerService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        isServiceBound = false
+        if (instance === this) instance = null
         try {
             unregisterReceiver(debugTriggerReceiver)
         } catch (_: Exception) {
@@ -2387,6 +2396,7 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
 
     fun showTriggerBubble() {
         runOnMain {
+            if (!isServiceBound) return@runOnMain
             val volume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
             if (volume > 0 || isBubbleSuppressedForIme) {
                 return@runOnMain
@@ -2487,7 +2497,9 @@ PENJELASAN: [Penjelasan singkat 1-2 kalimat]
             } catch (e: Exception) {
                 Log.e("AutoScannerService", "Gagal menambahkan Trigger Bubble di WindowManager Accessibility", e)
                 isBubbleShowing = false
-                mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
+                if (isServiceBound) {
+                    mainHandler.postDelayed({ showTriggerBubble() }, 1000L)
+                }
             }
         }
     }
