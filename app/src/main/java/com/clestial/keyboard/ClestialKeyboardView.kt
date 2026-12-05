@@ -832,7 +832,7 @@ class ClestialKeyboardView(context: Context) : View(context) {
                 val box = rect.height() * 0.22f
                 val gap = box * 0.35f
                 val r = dp(2f)
-                fillPaint.color = palette.keyText
+                fillPaint.color = textPaint.color
                 canvas.drawRoundRect(cx - gap - box, cy - gap - box, cx - gap, cy - gap, r, r, fillPaint)
                 canvas.drawRoundRect(cx + gap, cy - gap - box, cx + gap + box, cy - gap, r, r, fillPaint)
                 canvas.drawRoundRect(cx - gap - box, cy + gap, cx - gap, cy + gap + box, r, r, fillPaint)
