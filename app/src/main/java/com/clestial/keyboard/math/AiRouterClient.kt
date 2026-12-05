@@ -653,6 +653,11 @@ object AiRouterClient {
         onRetryNotice: ((String) -> Unit)?,
         onDone: (TextAiResult) -> Unit
     ) {
+        val ep = prefs.chatGptEndpoint.trim()
+        if (ep.isEmpty() || ep.contains("celestial-api.lammaganteng.workers.dev", ignoreCase = true)) {
+            askGeminiText(question, onDone)
+            return
+        }
         if (shouldUseOpenAiCompatible(prefs)) {
             askChatGPTInternal(
                 apiKey = resolveEffectiveApiKey(prefs),
@@ -768,6 +773,58 @@ object AiRouterClient {
     }
 
     /** Analisis gambar (Base64 JPEG) langsung via Cloudflare Worker /v1/gemini/scan (Google Gemini). */
+    fun askGeminiText(
+        question: String,
+        onDone: (TextAiResult) -> Unit
+    ) {
+        val cleanQ = question.trim()
+        if (cleanQ.isEmpty()) {
+            onDone(TextAiResult(false, error = "Ketik pertanyaan terlebih dahulu."))
+            return
+        }
+        executor.execute {
+            val endpoint = "https://celestial-api.lammaganteng.workers.dev/v1/gemini/scan"
+            val reqJson = buildGeminiScanPayload("", cleanQ)
+            var conn: HttpURLConnection? = null
+            val result = try {
+                conn = openHttpConnection(endpoint).apply {
+                    requestMethod = "POST"
+                    readTimeout = 35_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "ClestialBoard/1.0")
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(reqJson) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream ?: conn.inputStream
+                val respText = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() } ?: ""
+                if (code !in 200..299 || respText.isBlank()) {
+                    val err = try {
+                        JSONObject(respText).optString("error", "HTTP $code")
+                    } catch (_: Exception) {
+                        "HTTP $code"
+                    }
+                    TextAiResult(false, error = err)
+                } else {
+                    val text = try {
+                        val obj = JSONObject(respText)
+                        obj.optString("text", "").trim()
+                    } catch (_: Exception) {
+                        respText.trim()
+                    }
+                    if (text.isBlank()) TextAiResult(false, error = "Respons Gemini kosong")
+                    else TextAiResult(true, text = text)
+                }
+            } catch (e: Exception) {
+                TextAiResult(false, error = "Koneksi ke Gemini gagal: ${e.message}")
+            } finally {
+                conn?.disconnect()
+            }
+            onDone(result)
+        }
+    }
+
     fun askGeminiScan(
         base64Jpeg: String,
         prompt: String = FULLSCREEN_VISION_SCAN_PROMPT,

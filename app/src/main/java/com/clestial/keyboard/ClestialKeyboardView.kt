@@ -789,9 +789,11 @@ class ClestialKeyboardView(context: Context) : View(context) {
         else -> null
     }
 
+    private var toolsExpanded = false
+
     /** Kotak ke-[index] di bilah Tools, tersebar rapi bergaya bilah alat iOS. */
     private fun toolSlotRect(index: Int, top: Float, bottom: Float): RectF? {
-        val count = activeToolCount()
+        val count = visibleToolSlots().size
         if (count <= 0 || index >= count) return null
         val margin = dp(16f)
         val side = ((bottom - top) - dp(8f)).coerceAtLeast(dp(24f))
@@ -801,19 +803,14 @@ class ClestialKeyboardView(context: Context) : View(context) {
         return RectF(left, cy - side / 2f, left + side, cy + side / 2f)
     }
 
-    private fun activeToolCount(): Int {
-        var n = 0
-        for (i in 0 until TOOLS_PLACEHOLDER_COUNT) {
-            if (toolIcon(i) != null) n++
-        }
-        return n
-    }
-
     /** Memetakan indeks slot tampak ke slot asli agar tombol kursor tetap fleksibel saat dimatikan. */
     private fun visibleToolSlots(): List<Int> {
-        val list = ArrayList<Int>(4)
-        for (i in 0 until TOOLS_PLACEHOLDER_COUNT) {
-            if (toolIcon(i) != null) list.add(i)
+        val list = ArrayList<Int>(10)
+        list.add(99)
+        if (toolsExpanded) {
+            for (i in 0 until TOOLS_PLACEHOLDER_COUNT) {
+                if (toolIcon(i) != null) list.add(i)
+            }
         }
         return list
     }
@@ -825,11 +822,24 @@ class ClestialKeyboardView(context: Context) : View(context) {
         val slots = visibleToolSlots()
         slots.forEachIndexed { idx, slot ->
             val rect = toolSlotRect(idx, top, bottom) ?: return@forEachIndexed
-            val res = toolIcon(slot) ?: return@forEachIndexed
             if (toolPressed && toolDownSlot == slot) {
                 fillPaint.color = palette.modKey
                 canvas.drawRoundRect(rect, radius, radius, fillPaint)
             }
+            if (slot == 99) {
+                val cx = rect.centerX()
+                val cy = rect.centerY()
+                val box = rect.height() * 0.22f
+                val gap = box * 0.35f
+                val r = dp(2f)
+                fillPaint.color = palette.keyText
+                canvas.drawRoundRect(cx - gap - box, cy - gap - box, cx - gap, cy - gap, r, r, fillPaint)
+                canvas.drawRoundRect(cx + gap, cy - gap - box, cx + gap + box, cy - gap, r, r, fillPaint)
+                canvas.drawRoundRect(cx - gap - box, cy + gap, cx - gap, cy + gap + box, r, r, fillPaint)
+                canvas.drawRoundRect(cx + gap, cy + gap, cx + gap + box, cy + gap + box, r, r, fillPaint)
+                return@forEachIndexed
+            }
+            val res = toolIcon(slot) ?: return@forEachIndexed
             drawIconAt(canvas, rect.centerX(), rect.centerY(), res, rect.height() * 0.62f)
         }
     }
@@ -862,6 +872,10 @@ class ClestialKeyboardView(context: Context) : View(context) {
 
     private fun openTool(slot: Int) {
         when (slot) {
+            99 -> {
+                toolsExpanded = !toolsExpanded
+                invalidate()
+            }
             0 -> openClipboard()
             1 -> openEdit()
             2 -> openResize()
