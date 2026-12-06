@@ -776,7 +776,7 @@ class AutoScannerService : AccessibilityService() {
                 return@captureSoftScreenBitmap
             }
             val (sw, sh) = getScreenDimensions()
-            dispatchBlindTap(sw * 0.50f, sh * 0.34f) { tapped ->
+            dispatchBlindTap(sw * 0.12f, sh * 0.34f) { tapped ->
                 if (!tapped || !isContinuousRunning || isPaused) {
                     onResult(bmpMain, false, null)
                     return@dispatchBlindTap
