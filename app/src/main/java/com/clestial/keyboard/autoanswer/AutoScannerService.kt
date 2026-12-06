@@ -979,8 +979,8 @@ class AutoScannerService : AccessibilityService() {
             val b64 = try {
                 ScreenOcrProcessor.bitmapToBase64Jpeg(
                     bitmap,
-                    quality = 60,
-                    maxSide = if (isLongScreen) 1600 else 1280
+                    quality = 75,
+                    maxSide = if (isLongScreen) 2400 else 1440
                 )
             } catch (_: Exception) {
                 ""
@@ -1383,22 +1383,71 @@ class AutoScannerService : AccessibilityService() {
         FAILED
     }
 
+    private fun findWaygroundBarCenterYByColor(bmp: Bitmap, colorKeyword: String): Float? {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return null
+        val x = w / 2
+        val yStart = (h * 0.25f).toInt().coerceIn(0, h - 1)
+        val yEnd = (h * 0.90f).toInt().coerceIn(yStart, h - 1)
+
+        fun matches(pixel: Int): Boolean {
+            val r = Color.red(pixel)
+            val g = Color.green(pixel)
+            val b = Color.blue(pixel)
+            return when {
+                colorKeyword.contains("HIJAU") -> g > 130 && r in 100..210 && b < 90
+                colorKeyword.contains("UNGU") -> b > 170 && r in 90..200 && g < 140
+                colorKeyword.contains("ORANYE") -> r > 200 && g in 60..165 && b < 80
+                colorKeyword.contains("TOSKA") -> g > 140 && b > 130 && r < 95
+                else -> false
+            }
+        }
+
+        var bestStart = -1
+        var bestLen = 0
+        var curStart = -1
+        var curLen = 0
+        for (y in yStart..yEnd) {
+            if (matches(bmp.getPixel(x, y))) {
+                if (curStart == -1) curStart = y
+                curLen++
+                if (curLen > bestLen) {
+                    bestLen = curLen
+                    bestStart = curStart
+                }
+            } else {
+                curStart = -1
+                curLen = 0
+            }
+        }
+        return if (bestStart >= 0 && bestLen >= (h * 0.03f).toInt()) {
+            (bestStart + bestLen / 2f)
+        } else {
+            null
+        }
+    }
+
     private fun verifyWaygroundBarAndTap(singleLetter: Char, formattedReply: String) {
         val targetLetter = singleLetter.uppercaseChar()
-        val tapBarByPos: (Int) -> Unit = { pos1Based ->
-            val idx = (pos1Based - 1).coerceIn(0, 3)
-            val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
+        val tapAtY: (Float, String) -> Unit = { tapY, label ->
             val (sw, sh) = getScreenDimensions()
             val tapX = sw * 0.50f
-            val tapY = sh * yRatios[idx]
-            Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter (pos=${idx + 1}) di ($tapX, $tapY)")
-            dispatchBlindTap(tapX, tapY) { clicked ->
+            val clampedY = tapY.coerceIn(1f, (sh - 1).coerceAtLeast(1).toFloat())
+            Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter ($label) di ($tapX, $clampedY)")
+            dispatchBlindTap(tapX, clampedY) { clicked ->
                 if (clicked) {
                     mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
                 } else {
                     abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
                 }
             }
+        }
+        val tapBarByPos: (Int) -> Unit = { pos1Based ->
+            val idx = (pos1Based - 1).coerceIn(0, 3)
+            val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
+            val (_, sh) = getScreenDimensions()
+            tapAtY(sh * yRatios[idx], "pos=${idx + 1}")
         }
         val fallbackPos = Regex("""(?i)POSISI\s*[:=]?\s*([1-4])""").find(formattedReply)
             ?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -1421,14 +1470,13 @@ class AutoScannerService : AccessibilityService() {
                             ScreenOcrProcessor.bitmapToBase64Jpeg(bmpCheck, quality = 65, maxSide = 1280)
                         } catch (_: Exception) {
                             ""
-                        } finally {
-                            if (!bmpCheck.isRecycled) bmpCheck.recycle()
                         }
                         if (b64.isBlank()) {
+                            if (!bmpCheck.isRecycled) bmpCheck.recycle()
                             mainHandler.post { tapBarByPos(fallbackPos) }
                             return@execute
                         }
-                        val locatePrompt = "Lihat 4 bar warna pilihan jawaban di layar ini (1=paling atas, 2=kedua, 3=ketiga, 4=paling bawah). Tombol yang bertuliskan huruf '$targetLetter' ada di nomor berapa? Jawab HANYA 1 angka: 1, 2, 3, atau 4."
+                        val locatePrompt = "Lihat 4 bar warna pilihan jawaban di layar ini (HIJAU, UNGU, ORANYE, TOSKA). Tombol yang bertuliskan huruf '$targetLetter' ada di warna apa dan urutan ke berapa dari atas (1-4)? Jawab singkat format: WARNA:<HIJAU/UNGU/ORANYE/TOSKA> POSISI:<1-4>"
                         val payload = AiRouterClient.buildGeminiScanPayload(b64, locatePrompt, AiRouterClient.resolveComboModel(prefs.chatGptModel))
                         enqueuePostWithFallbackRetry(
                             url = GEMINI_SCAN_URL,
@@ -1442,9 +1490,21 @@ class AutoScannerService : AccessibilityService() {
                             } catch (_: Exception) {
                                 body.trim()
                             }
-                            val pos = Regex("""([1-4])""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: fallbackPos
-                            Log.i("AutoScannerService", "Wayground Bar Locate: letter=$targetLetter -> reply='$text' -> pos=$pos")
-                            tapBarByPos(pos)
+                            val upper = text.uppercase(Locale.ROOT)
+                            val colorKey = listOf("HIJAU", "UNGU", "ORANYE", "TOSKA").firstOrNull { upper.contains(it) }
+                            val exactY = if (colorKey != null && !bmpCheck.isRecycled) {
+                                findWaygroundBarCenterYByColor(bmpCheck, colorKey)
+                            } else {
+                                null
+                            }
+                            if (!bmpCheck.isRecycled) bmpCheck.recycle()
+                            Log.i("AutoScannerService", "Wayground Bar Locate: letter=$targetLetter -> reply='$text' -> color=$colorKey exactY=$exactY")
+                            if (exactY != null) {
+                                tapAtY(exactY, "color=$colorKey")
+                            } else {
+                                val pos = Regex("""([1-4])""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: fallbackPos
+                                tapBarByPos(pos)
+                            }
                         }
                     }
                 }
