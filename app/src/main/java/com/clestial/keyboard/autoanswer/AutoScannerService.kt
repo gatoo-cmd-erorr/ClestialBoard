@@ -1067,6 +1067,16 @@ class AutoScannerService : AccessibilityService() {
 
         when (parsed.type) {
             AiRouterClient.ExamQuestionType.ISIAN -> {
+                if (isWaygroundScreen(nodes)) {
+                    val letter = parsed.letters.firstOrNull()
+                        ?: Regex("""\b([A-D])\b""", RegexOption.IGNORE_CASE).find(formattedReply)?.groupValues?.getOrNull(1)?.uppercase()?.firstOrNull()
+                    if (letter != null) {
+                        verifyWaygroundBarAndTap(letter, formattedReply)
+                    } else {
+                        abortLoopOnMissingAnswer("Wayground: opsi PG tidak ditemukan", formattedReply)
+                    }
+                    return
+                }
                 val editableNode = findEditableNode(root)
                 // Baik editableNode ditemukan atau tidak (mis. WebView/Pin Mode), tap tengah kotak / tengah layar (50%, 50%) -> tunggu 800ms -> paste
                 fillEditableNodeSafely(editableNode, fallbackEssay) {
@@ -1569,9 +1579,16 @@ class AutoScannerService : AccessibilityService() {
         val hasHint = nodeMatchesEssayPlaceholder(node)
         if ((!requireEditable || isEdit) && (!requirePlaceholderHint || hasHint)) {
             if (isEdit || hasHint) {
+                val resId = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                val isBrowserUrlBar = resId.contains("url_bar") ||
+                    resId.contains("omnibox") ||
+                    resId.contains("location_bar") ||
+                    resId.contains("search_box")
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
-                if (rect.width() > 24 && rect.height() > 16) {
+                val (_, sh) = getScreenDimensions()
+                val isTopAddressBar = sh > 0 && rect.top < (sh * 0.16f) && rect.height() < (sh * 0.12f)
+                if (!isBrowserUrlBar && !isTopAddressBar && rect.width() > 24 && rect.height() > 16) {
                     return node
                 }
             }
