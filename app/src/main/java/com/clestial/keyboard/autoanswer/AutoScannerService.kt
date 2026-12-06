@@ -794,31 +794,54 @@ class AutoScannerService : AccessibilityService() {
                                     if (bmpZoom != null && !bmpZoom.isRecycled) bmpZoom.recycle()
                                     return@postDelayed
                                 }
-                                if (bmpZoom == null) {
-                                    onResult(bmpMain, false, null)
-                                    return@postDelayed
+                                val root = rootInActiveWindow
+                                val afterScroll: (Bitmap?) -> Unit = { bmpBottom ->
+                                    loopExecutor.execute {
+                                        var combined: Bitmap? = null
+                                        try {
+                                            var base = bmpMain
+                                            if (bmpBottom != null && !areBitmapsSimilar(base, bmpBottom)) {
+                                                combined = stitchBitmapsVertically(base, bmpBottom)
+                                                base = combined
+                                            }
+                                            if (bmpZoom != null && !areBitmapsSimilar(bmpMain, bmpZoom)) {
+                                                val withZoom = stitchBitmapsVertically(base, bmpZoom)
+                                                if (combined != null && combined !== bmpMain && !combined.isRecycled) {
+                                                    combined.recycle()
+                                                }
+                                                combined = withZoom
+                                            }
+                                        } catch (_: Exception) {
+                                        } finally {
+                                            if (bmpBottom != null && !bmpBottom.isRecycled) bmpBottom.recycle()
+                                            if (bmpZoom != null && !bmpZoom.isRecycled) bmpZoom.recycle()
+                                        }
+                                        mainHandler.post {
+                                            if (combined != null) {
+                                                if (!bmpMain.isRecycled) bmpMain.recycle()
+                                                onResult(combined, true, null)
+                                            } else {
+                                                onResult(bmpMain, false, null)
+                                            }
+                                        }
+                                    }
                                 }
-                                loopExecutor.execute {
-                                    val stitched = try {
-                                        if (areBitmapsSimilar(bmpMain, bmpZoom)) {
-                                            bmpZoom.recycle()
-                                            null
+                                if (root != null) {
+                                    scrollForwardOnce(root) { scrolled, usedNode ->
+                                        if (!scrolled || !isContinuousRunning || isPaused) {
+                                            afterScroll(null)
                                         } else {
-                                            stitchBitmapsVertically(bmpMain, bmpZoom)
-                                        }
-                                    } catch (_: Exception) {
-                                        if (!bmpZoom.isRecycled) bmpZoom.recycle()
-                                        null
-                                    }
-                                    mainHandler.post {
-                                        if (stitched != null) {
-                                            if (!bmpMain.isRecycled) bmpMain.recycle()
-                                            if (!bmpZoom.isRecycled) bmpZoom.recycle()
-                                            onResult(stitched, true, null)
-                                        } else {
-                                            onResult(bmpMain, false, null)
+                                            mainHandler.postDelayed({
+                                                captureSoftScreenBitmap { bmpBottom, _ ->
+                                                    restoreScrollPosition(listOf(ScrollStepRecord(usedNode))) {
+                                                        afterScroll(bmpBottom)
+                                                    }
+                                                }
+                                            }, 450L)
                                         }
                                     }
+                                } else {
+                                    afterScroll(null)
                                 }
                             }, 450L)
                         }
