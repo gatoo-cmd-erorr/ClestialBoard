@@ -600,7 +600,8 @@ class AutoScannerService : AccessibilityService() {
             return
         }
 
-        val shouldUseSilentVision = pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 35
+        val isWayground = isWaygroundScreen(nodes)
+        val shouldUseSilentVision = isWayground || pinned || hasImage || root == null || nodes.isEmpty() || screenText.length < 35
         if (shouldUseSilentVision) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
@@ -1059,6 +1060,20 @@ class AutoScannerService : AccessibilityService() {
                             abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
                         }
                     }
+                } else if (isWaygroundScreen(nodes) && singleLetter != null) {
+                    val idx = (singleLetter.uppercaseChar() - 'A').coerceIn(0, 3)
+                    val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
+                    val (sw, sh) = getScreenDimensions()
+                    val tapX = sw * 0.50f
+                    val tapY = sh * yRatios[idx]
+                    Log.i("AutoScannerService", "Wayground: tap opsi $singleLetter di ($tapX, $tapY)")
+                    dispatchBlindTap(tapX, tapY) { clicked ->
+                        if (clicked) {
+                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                        } else {
+                            abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
+                        }
+                    }
                 } else if (editableNode != null && fallbackEssay.isNotEmpty()) {
                     fillEditableNodeSafely(editableNode, fallbackEssay) {
                         mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
@@ -1279,9 +1294,29 @@ class AutoScannerService : AccessibilityService() {
         FAILED
     }
 
+    private fun isWaygroundScreen(nodes: List<ScannedNode>): Boolean {
+        return nodes.any {
+            it.text.contains("wayground.com", ignoreCase = true) ||
+                it.contentDesc.contains("wayground.com", ignoreCase = true)
+        }
+    }
+
     private fun proceedToNextOrFinish() {
         if (!isContinuousRunning || isPaused) return
         val root = rootInActiveWindow
+        val nodes = if (root != null) collectNodesDeep(root) else emptyList()
+        if (isWaygroundScreen(nodes)) {
+            if (isLastQuestionScreen(nodes)) {
+                isContinuousRunning = false
+                broadcastAutoSolveState("Selesai! (Wayground)", null, false)
+                return
+            }
+            val delayMs = resolveClickDelayMs().coerceAtLeast(3500L)
+            Log.i("AutoScannerService", "Wayground: auto-advance tanpa klik Next, jeda ${delayMs}ms")
+            broadcastAutoSolveState("Wayground: lanjut soal berikutnya...", null, true)
+            scheduleNextLoopStep(delayMs)
+            return
+        }
         clickNextButton(root) { outcome ->
             if (!isContinuousRunning || isPaused) return@clickNextButton
             when (outcome) {
