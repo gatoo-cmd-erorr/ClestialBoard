@@ -902,9 +902,9 @@ class AutoScannerService : AccessibilityService() {
             }
 
             val visionPrompt = if (isLongScreen) {
-                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\n$EXAM_FORMAT_RULES"
+                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (bar warna opsi A/B/C/D diacak), WAJIB tulis juga POSISI:1, POSISI:2, POSISI:3, atau POSISI:4 sesuai urutan bar opsi dari atas ke bawah.\n$EXAM_FORMAT_RULES"
             } else {
-                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\n$EXAM_FORMAT_RULES"
+                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (bar warna opsi A/B/C/D diacak), WAJIB tulis juga POSISI:1, POSISI:2, POSISI:3, atau POSISI:4 sesuai urutan bar opsi dari atas ke bawah.\n$EXAM_FORMAT_RULES"
             }
             val comboModel = AiRouterClient.resolveComboModel(prefs.chatGptModel)
             val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt, comboModel)
@@ -1061,12 +1061,14 @@ class AutoScannerService : AccessibilityService() {
                         }
                     }
                 } else if (isWaygroundScreen(nodes) && singleLetter != null) {
-                    val idx = (singleLetter.uppercaseChar() - 'A').coerceIn(0, 3)
+                    val posMatch = Regex("""(?i)POSISI\s*[:=]?\s*([1-4])""").find(formattedReply)
+                    val idx = posMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { it - 1 }
+                        ?: (singleLetter.uppercaseChar() - 'A').coerceIn(0, 3)
                     val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
                     val (sw, sh) = getScreenDimensions()
                     val tapX = sw * 0.50f
                     val tapY = sh * yRatios[idx]
-                    Log.i("AutoScannerService", "Wayground: tap opsi $singleLetter di ($tapX, $tapY)")
+                    Log.i("AutoScannerService", "Wayground: tap opsi $singleLetter (pos=${idx + 1}) di ($tapX, $tapY)")
                     dispatchBlindTap(tapX, tapY) { clicked ->
                         if (clicked) {
                             mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
