@@ -1158,21 +1158,7 @@ class AutoScannerService : AccessibilityService() {
                         }
                     }
                 } else if (isWaygroundScreen(nodes) && singleLetter != null) {
-                    val posMatch = Regex("""(?i)POSISI\s*[:=]?\s*([1-4])""").find(formattedReply)
-                    val idx = posMatch?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { it - 1 }
-                        ?: (singleLetter.uppercaseChar() - 'A').coerceIn(0, 3)
-                    val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
-                    val (sw, sh) = getScreenDimensions()
-                    val tapX = sw * 0.50f
-                    val tapY = sh * yRatios[idx]
-                    Log.i("AutoScannerService", "Wayground: tap opsi $singleLetter (pos=${idx + 1}) di ($tapX, $tapY)")
-                    dispatchBlindTap(tapX, tapY) { clicked ->
-                        if (clicked) {
-                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                        } else {
-                            abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
-                        }
-                    }
+                    verifyWaygroundBarAndTap(singleLetter, formattedReply)
                 } else if (editableNode != null && fallbackEssay.isNotEmpty()) {
                     fillEditableNodeSafely(editableNode, fallbackEssay) {
                         mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
@@ -1391,6 +1377,85 @@ class AutoScannerService : AccessibilityService() {
         NEXT_CLICKED,
         SUBMIT_CLICKED,
         FAILED
+    }
+
+    private fun verifyWaygroundBarAndTap(singleLetter: Char, formattedReply: String) {
+        val targetLetter = singleLetter.uppercaseChar()
+        val tapBarByPos: (Int) -> Unit = { pos1Based ->
+            val idx = (pos1Based - 1).coerceIn(0, 3)
+            val yRatios = floatArrayOf(0.575f, 0.660f, 0.745f, 0.820f)
+            val (sw, sh) = getScreenDimensions()
+            val tapX = sw * 0.50f
+            val tapY = sh * yRatios[idx]
+            Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter (pos=${idx + 1}) di ($tapX, $tapY)")
+            dispatchBlindTap(tapX, tapY) { clicked ->
+                if (clicked) {
+                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                } else {
+                    abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
+                }
+            }
+        }
+        val fallbackPos = Regex("""(?i)POSISI\s*[:=]?\s*([1-4])""").find(formattedReply)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: ((targetLetter - 'A') + 1).coerceIn(1, 4)
+
+        val root = rootInActiveWindow
+        val afterScrollReady: () -> Unit = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                captureSoftScreenBitmap { bmpCheck, _ ->
+                    if (!isContinuousRunning || isPaused) {
+                        if (bmpCheck != null && !bmpCheck.isRecycled) bmpCheck.recycle()
+                        return@captureSoftScreenBitmap
+                    }
+                    if (bmpCheck == null) {
+                        tapBarByPos(fallbackPos)
+                        return@captureSoftScreenBitmap
+                    }
+                    loopExecutor.execute {
+                        val b64 = try {
+                            encodeBitmapToJpegBase64(bmpCheck, 65)
+                        } catch (_: Exception) {
+                            ""
+                        } finally {
+                            if (!bmpCheck.isRecycled) bmpCheck.recycle()
+                        }
+                        if (b64.isBlank()) {
+                            mainHandler.post { tapBarByPos(fallbackPos) }
+                            return@execute
+                        }
+                        val locatePrompt = "Lihat 4 bar warna pilihan jawaban di layar ini (1=paling atas, 2=kedua, 3=ketiga, 4=paling bawah). Tombol yang bertuliskan huruf '$targetLetter' ada di nomor berapa? Jawab HANYA 1 angka: 1, 2, 3, atau 4."
+                        val payload = AiRouterClient.buildGeminiScanPayload(b64, locatePrompt, AiRouterClient.resolveComboModel(prefs.chatGptModel))
+                        enqueuePostWithFallbackRetry(
+                            url = GEMINI_SCAN_URL,
+                            authToken = prefs.licenseJwtToken.trim(),
+                            payloadJson = payload,
+                            label = "Wayground Bar Locate"
+                        ) { body ->
+                            val text = try {
+                                val t = body.trim()
+                                if (t.startsWith("{")) JSONObject(t).optString("text", "").trim() else t
+                            } catch (_: Exception) {
+                                body.trim()
+                            }
+                            val pos = Regex("""([1-4])""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: fallbackPos
+                            Log.i("AutoScannerService", "Wayground Bar Locate: letter=$targetLetter -> reply='$text' -> pos=$pos")
+                            tapBarByPos(pos)
+                        }
+                    }
+                }
+            } else {
+                tapBarByPos(fallbackPos)
+            }
+        }
+
+        if (root != null) {
+            scrollForwardOnce(root) { _, _ ->
+                mainHandler.postDelayed({ afterScrollReady() }, 400L)
+            }
+        } else {
+            afterScrollReady()
+        }
     }
 
     private fun isWaygroundScreen(nodes: List<ScannedNode>): Boolean {
