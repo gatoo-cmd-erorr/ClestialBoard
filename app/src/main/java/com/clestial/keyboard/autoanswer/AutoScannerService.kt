@@ -1298,8 +1298,7 @@ class AutoScannerService : AccessibilityService() {
 
     private fun isWaygroundScreen(nodes: List<ScannedNode>): Boolean {
         return nodes.any {
-            it.text.contains("wayground.com", ignoreCase = true) ||
-                it.contentDesc.contains("wayground.com", ignoreCase = true)
+            it.text.contains("wayground.com", ignoreCase = true)
         }
     }
 
