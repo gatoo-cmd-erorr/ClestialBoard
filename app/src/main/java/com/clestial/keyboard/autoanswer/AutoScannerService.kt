@@ -1148,7 +1148,11 @@ class AutoScannerService : AccessibilityService() {
             AiRouterClient.ExamQuestionType.PG -> {
                 val editableNode = findEditableNode(root)
                 val singleLetter = parsed.letters.firstOrNull()
-                val targetNode = findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
+                val targetNode = if (isWaygroundScreen(nodes)) {
+                    null
+                } else {
+                    findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
+                }
                 if (targetNode != null) {
                     clickChoiceNodeDirectOrGesture(targetNode) { clicked ->
                         if (clicked) {
