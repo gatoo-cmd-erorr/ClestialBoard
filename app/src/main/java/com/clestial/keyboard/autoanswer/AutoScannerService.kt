@@ -607,9 +607,21 @@ class AutoScannerService : AccessibilityService() {
                 val useLongScreen = needsLongScreenVisionCapture(root, nodes, pinned)
                 Log.d(
                     "AutoScannerService",
-                    "Silent Screenshot Vision (pinned=$pinned, hasImage=$hasImage, longScreen=$useLongScreen, rootNull=${root == null}, nodes=${nodes.size})"
+                    "Silent Screenshot Vision (wayground=$isWayground, pinned=$pinned, hasImage=$hasImage, longScreen=$useLongScreen, rootNull=${root == null}, nodes=${nodes.size})"
                 )
-                if (useLongScreen) {
+                if (isWayground) {
+                    captureWaygroundWithZoomedImage { bmp, isStitched, errMsg ->
+                        if (!isContinuousRunning || isPaused) {
+                            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+                            return@captureWaygroundWithZoomedImage
+                        }
+                        if (bmp != null) {
+                            solveLoopWithCloudflareVision(bmp, currentStem, true, isStitched)
+                        } else {
+                            stopLoopWithError(errMsg ?: "Gagal Silent Screenshot Wayground")
+                        }
+                    }
+                } else if (useLongScreen) {
                     captureLongScreen { bmp, isStitched, errMsg ->
                         if (!isContinuousRunning || isPaused) {
                             if (bmp != null && !bmp.isRecycled) bmp.recycle()
@@ -753,6 +765,66 @@ class AutoScannerService : AccessibilityService() {
             return true
         }
         return false
+    }
+
+    private fun captureWaygroundWithZoomedImage(onResult: (Bitmap?, Boolean, String?) -> Unit) {
+        broadcastAutoSolveState("Wayground: Scan soal & zoom gambar...", null, true)
+        captureSoftScreenBitmap { bmpMain, errMain ->
+            if (!isContinuousRunning || isPaused || bmpMain == null) {
+                if (bmpMain != null && !bmpMain.isRecycled) bmpMain.recycle()
+                onResult(null, false, errMain)
+                return@captureSoftScreenBitmap
+            }
+            val (sw, sh) = getScreenDimensions()
+            dispatchBlindTap(sw * 0.50f, sh * 0.34f) { tapped ->
+                if (!tapped || !isContinuousRunning || isPaused) {
+                    onResult(bmpMain, false, null)
+                    return@dispatchBlindTap
+                }
+                mainHandler.postDelayed({
+                    if (!isContinuousRunning || isPaused) {
+                        if (!bmpMain.isRecycled) bmpMain.recycle()
+                        return@postDelayed
+                    }
+                    captureSoftScreenBitmap { bmpZoom, _ ->
+                        performGlobalAction(GLOBAL_ACTION_BACK)
+                        mainHandler.postDelayed({
+                            if (!isContinuousRunning || isPaused) {
+                                if (!bmpMain.isRecycled) bmpMain.recycle()
+                                if (bmpZoom != null && !bmpZoom.isRecycled) bmpZoom.recycle()
+                                return@postDelayed
+                            }
+                            if (bmpZoom == null) {
+                                onResult(bmpMain, false, null)
+                                return@postDelayed
+                            }
+                            loopExecutor.execute {
+                                val stitched = try {
+                                    if (areBitmapsSimilar(bmpMain, bmpZoom)) {
+                                        bmpZoom.recycle()
+                                        null
+                                    } else {
+                                        stitchBitmapsVertically(bmpMain, bmpZoom)
+                                    }
+                                } catch (_: Exception) {
+                                    if (!bmpZoom.isRecycled) bmpZoom.recycle()
+                                    null
+                                }
+                                mainHandler.post {
+                                    if (stitched != null) {
+                                        if (!bmpMain.isRecycled) bmpMain.recycle()
+                                        if (!bmpZoom.isRecycled) bmpZoom.recycle()
+                                        onResult(stitched, true, null)
+                                    } else {
+                                        onResult(bmpMain, false, null)
+                                    }
+                                }
+                            }
+                        }, 450L)
+                    }
+                }, 650L)
+            }
+        }
     }
 
     private fun captureLongScreen(onResult: (Bitmap?, Boolean, String?) -> Unit) {
