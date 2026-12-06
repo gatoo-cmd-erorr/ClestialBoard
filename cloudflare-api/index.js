@@ -434,18 +434,21 @@ async function handleGeminiScan(request, env) {
   };
 
   const geminiKeys = [(env.GEMINI_API_KEY || "").trim()].filter(Boolean);
-  const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest"];
+  const candidateModels = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-3.5-flash-lite"];
   let lastErrorMsg = "Gemini API error";
 
   // Langkah 1: Coba langsung ke Google Gemini API (gagal/4xx/5xx/timeout jatuh ke 9Router)
   for (const apiKey of geminiKeys) {
     for (const modelName of candidateModels) {
-      const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
+      const geminiEndpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       let upstreamResponse;
       try {
         upstreamResponse = await fetchWithTimeout(geminiEndpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey
+          },
           body: JSON.stringify(payload)
         });
       } catch (err) {
