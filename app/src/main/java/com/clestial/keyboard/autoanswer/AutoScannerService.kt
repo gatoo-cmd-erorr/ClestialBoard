@@ -902,9 +902,9 @@ class AutoScannerService : AccessibilityService() {
             }
 
             val visionPrompt = if (isLongScreen) {
-                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (bar warna opsi A/B/C/D diacak), WAJIB tulis juga POSISI:1, POSISI:2, POSISI:3, atau POSISI:4 sesuai urutan bar opsi dari atas ke bawah.\n$EXAM_FORMAT_RULES"
+                "${AiRouterClient.LONG_SCREEN_VISION_SCAN_PROMPT}\nJika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (4 bar warna opsi diacak urutannya), format [KUNCI] WAJIB: [KUNCI] <HURUF> POSISI:<1-4> | <penjelasan> (contoh jika B ada di bar ke-4 dari atas: [KUNCI] B POSISI:4 | ...).\n$EXAM_FORMAT_RULES"
             } else {
-                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (bar warna opsi A/B/C/D diacak), WAJIB tulis juga POSISI:1, POSISI:2, POSISI:3, atau POSISI:4 sesuai urutan bar opsi dari atas ke bawah.\n$EXAM_FORMAT_RULES"
+                "Baca seluruh soal dari gambar layar ujian ini (abaikan tombol navigasi bawah). Jika ada kotak jawaban esai/isian atau soal uraian, WAJIB sertakan langkah/cara pengerjaan lengkap.\nJika ini layar Wayground (4 bar warna opsi diacak urutannya), format [KUNCI] WAJIB: [KUNCI] <HURUF> POSISI:<1-4> | <penjelasan> (contoh jika B ada di bar ke-4 dari atas: [KUNCI] B POSISI:4 | ...).\n$EXAM_FORMAT_RULES"
             }
             val comboModel = AiRouterClient.resolveComboModel(prefs.chatGptModel)
             val payload = AiRouterClient.buildGeminiScanPayload(b64, visionPrompt, comboModel)
