@@ -1414,7 +1414,7 @@ class AutoScannerService : AccessibilityService() {
                     }
                     loopExecutor.execute {
                         val b64 = try {
-                            encodeBitmapToJpegBase64(bmpCheck, 65)
+                            ScreenOcrProcessor.bitmapToBase64Jpeg(bmpCheck, quality = 65, maxSide = 1280)
                         } catch (_: Exception) {
                             ""
                         } finally {
