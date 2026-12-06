@@ -787,40 +787,41 @@ class AutoScannerService : AccessibilityService() {
                         return@postDelayed
                     }
                     captureSoftScreenBitmap { bmpZoom, _ ->
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        mainHandler.postDelayed({
-                            if (!isContinuousRunning || isPaused) {
-                                if (!bmpMain.isRecycled) bmpMain.recycle()
-                                if (bmpZoom != null && !bmpZoom.isRecycled) bmpZoom.recycle()
-                                return@postDelayed
-                            }
-                            if (bmpZoom == null) {
-                                onResult(bmpMain, false, null)
-                                return@postDelayed
-                            }
-                            loopExecutor.execute {
-                                val stitched = try {
-                                    if (areBitmapsSimilar(bmpMain, bmpZoom)) {
-                                        bmpZoom.recycle()
-                                        null
-                                    } else {
-                                        stitchBitmapsVertically(bmpMain, bmpZoom)
-                                    }
-                                } catch (_: Exception) {
-                                    if (!bmpZoom.isRecycled) bmpZoom.recycle()
-                                    null
+                        dispatchBlindTap(sw * 0.90f, sh * 0.16f) {
+                            mainHandler.postDelayed({
+                                if (!isContinuousRunning || isPaused) {
+                                    if (!bmpMain.isRecycled) bmpMain.recycle()
+                                    if (bmpZoom != null && !bmpZoom.isRecycled) bmpZoom.recycle()
+                                    return@postDelayed
                                 }
-                                mainHandler.post {
-                                    if (stitched != null) {
-                                        if (!bmpMain.isRecycled) bmpMain.recycle()
+                                if (bmpZoom == null) {
+                                    onResult(bmpMain, false, null)
+                                    return@postDelayed
+                                }
+                                loopExecutor.execute {
+                                    val stitched = try {
+                                        if (areBitmapsSimilar(bmpMain, bmpZoom)) {
+                                            bmpZoom.recycle()
+                                            null
+                                        } else {
+                                            stitchBitmapsVertically(bmpMain, bmpZoom)
+                                        }
+                                    } catch (_: Exception) {
                                         if (!bmpZoom.isRecycled) bmpZoom.recycle()
-                                        onResult(stitched, true, null)
-                                    } else {
-                                        onResult(bmpMain, false, null)
+                                        null
+                                    }
+                                    mainHandler.post {
+                                        if (stitched != null) {
+                                            if (!bmpMain.isRecycled) bmpMain.recycle()
+                                            if (!bmpZoom.isRecycled) bmpZoom.recycle()
+                                            onResult(stitched, true, null)
+                                        } else {
+                                            onResult(bmpMain, false, null)
+                                        }
                                     }
                                 }
-                            }
-                        }, 450L)
+                            }, 450L)
+                        }
                     }
                 }, 650L)
             }
