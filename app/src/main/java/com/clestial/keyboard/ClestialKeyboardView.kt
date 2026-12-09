@@ -949,6 +949,31 @@ class ClestialKeyboardView(context: Context) : View(context) {
             }
         }
 
+        // Tombol Web Solve (DOM Injection)
+        panelRoot.findViewById<View>(R.id.btnKbWebSolve)?.setOnClickListener {
+            val service = AutoScannerService.instance
+            if (service == null) {
+                Toast.makeText(context, "Aktifkan Aksesibilitas Clestial untuk Web Solve", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            updateAutoSolveUiState(isRunning = true, statusText = "Web Solve (DOM Injection)...")
+            service.startWebSolveMode()
+        }
+
+        // Toggle Tampilkan Kotak Hijau
+        panelRoot.findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.swKbShowHighlight)?.apply {
+            val p = Prefs(context)
+            isChecked = p.showHighlightEnabled
+            setOnCheckedChangeListener { _, isChecked ->
+                p.showHighlightEnabled = isChecked
+                Toast.makeText(
+                    context,
+                    if (isChecked) "Kotak Hijau Aktif (Manual Klik)" else "Mode Auto-Klik Aktif",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
         // Tombol Undo: hapus hasil terakhir dan tampilkan hasil sebelumnya
         panelRoot.findViewById<View>(R.id.btnKbAiUndo)?.setOnClickListener {
             if (aiScanHistory.isNotEmpty()) {

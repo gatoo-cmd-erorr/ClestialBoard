@@ -1637,6 +1637,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val btnAccSettings = popup.findViewById<Button>(R.id.btnOpenAccSettings)
         val switchAutoAnswer = popup.findViewById<SwitchCompat>(R.id.switchAutoAnswerEnabled)
         val switchHideNavigation = popup.findViewById<SwitchCompat>(R.id.switchHideNavigation)
+        val switchShowHighlight = popup.findViewById<SwitchCompat>(R.id.switchShowHighlight)
         val btnModeAuto = popup.findViewById<Button>(R.id.btnModeAutoClick)
         val btnModeKey = popup.findViewById<Button>(R.id.btnModeKeyOnly)
         val btnD0 = popup.findViewById<Button>(R.id.btnDelay0)
@@ -1647,6 +1648,7 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
         val btnD10 = popup.findViewById<Button>(R.id.btnDelay10)
         val btnDRandom = popup.findViewById<Button>(R.id.btnDelayRandom)
         val btnTriggerScreenAnswer = popup.findViewById<Button>(R.id.btnTriggerScreenAnswer)
+        val btnWebSolveMode = popup.findViewById<Button>(R.id.btnWebSolveMode)
         val tvAutoStatus = popup.findViewById<TextView>(R.id.tvAutoAnswerStatus)
         val btnCopyAutoAnswer = popup.findViewById<Button>(R.id.btnCopyAutoAnswer)
 
@@ -1688,6 +1690,16 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
             Toast.makeText(
                 context,
                 if (isChecked) "Sembunyikan Navigasi Aktif" else "Sembunyikan Navigasi Nonaktif",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
+        switchShowHighlight?.isChecked = prefs.showHighlightEnabled
+        switchShowHighlight?.setOnCheckedChangeListener { _, isChecked ->
+            prefs.showHighlightEnabled = isChecked
+            Toast.makeText(
+                context,
+                if (isChecked) "Tampilkan Kotak Hijau Aktif (Manual Klik)" else "Mode Auto-Klik Aktif",
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -1781,6 +1793,16 @@ class FloatingOverlayController(private val host: OverlayWindowHost) {
 
         btnTriggerScreenAnswer.setOnClickListener {
             startAutoSolveWithOverlay()
+        }
+
+        btnWebSolveMode.setOnClickListener {
+            val scanner = AutoScannerService.instance
+            if (scanner == null) {
+                Toast.makeText(context, "Aktifkan Aksesibilitas Clestial untuk Web Solve", Toast.LENGTH_SHORT).show()
+            } else {
+                hidePopup()
+                scanner.startWebSolveMode()
+            }
         }
 
         btnCopyAutoAnswer.setOnClickListener {

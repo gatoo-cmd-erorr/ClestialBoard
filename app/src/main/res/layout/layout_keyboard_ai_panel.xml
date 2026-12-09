@@ -69,6 +69,23 @@
             android:textStyle="bold" />
 
         <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnKbWebSolve"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_floating_pill"
+            android:fontFamily="sans-serif-medium"
+            android:minHeight="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="8dp"
+            android:stateListAnimator="@null"
+            android:text="🌐 Web Solve"
+            android:textAllCaps="false"
+            android:textColor="#D1A3FF"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnKbAiUndo"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
@@ -138,6 +155,15 @@
                     android:textIsSelectable="true"
                     android:textSize="12sp" />
             </LinearLayout>
+
+            <androidx.appcompat.widget.SwitchCompat
+                android:id="@+id/swKbShowHighlight"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:layout_marginTop="4dp"
+                android:text="Tampilkan Kotak Hijau"
+                android:textColor="#CBD5E1"
+                android:textSize="10.5sp" />
         </LinearLayout>
     </LinearLayout>
 

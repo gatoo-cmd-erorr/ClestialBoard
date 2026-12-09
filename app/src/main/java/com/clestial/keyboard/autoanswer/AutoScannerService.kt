@@ -36,7 +36,10 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import android.widget.Toast
+import java.lang.ref.WeakReference
 import com.clestial.keyboard.ClestialIME
 import com.clestial.keyboard.Prefs
 import com.clestial.keyboard.floating.ScreenOcrProcessor
@@ -234,6 +237,7 @@ class AutoScannerService : AccessibilityService() {
 
         val eventType = event.eventType
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            hideHighlightBox()
             val now = System.currentTimeMillis()
             if (now - lastPinBypassMs >= PIN_BYPASS_COOLDOWN_MS) {
                 if (detectAndBypassPinning()) {
@@ -527,6 +531,194 @@ class AutoScannerService : AccessibilityService() {
         triggerAutoAnswer { _, _ -> }
     }
 
+    @Volatile
+    var isWebSolveMode: Boolean = false
+
+    private var attachedWebViewRef: WeakReference<WebView>? = null
+
+    inner class AndroidBridge {
+        @JavascriptInterface
+        fun sendToAI(text: String) {
+            val clean = text.trim()
+            if (clean.isEmpty()) return
+            mainHandler.post {
+                if (!isContinuousRunning || isPaused) return@post
+                broadcastAutoSolveState("Web Solve -> Memproses AI...", null, true)
+                solveLoopWithTextApi(clean)
+            }
+        }
+    }
+
+    fun attachInProcessWebView(webView: WebView) {
+        attachedWebViewRef = WeakReference(webView)
+        try {
+            webView.addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+        } catch (_: Exception) {
+        }
+    }
+
+    fun startWebSolveMode() {
+        if (!::prefs.isInitialized) prefs = Prefs(this)
+        isPaused = false
+        isContinuousRunning = true
+        isWebSolveMode = true
+        isScanningOrAnswering = false
+        updateTriggerBubbleUi(isRunning = true)
+        broadcastAutoSolveState("Web Solve (DOM Injection)...", null, true)
+
+        val root = rootInActiveWindow
+        val webViewNode = findWebViewNode(root)
+        val inProcessWebView = attachedWebViewRef?.get()
+        if (webViewNode != null && inProcessWebView != null) {
+            val extractJs = "(function(){let questionText=document.querySelector('.question-text')?.innerText||document.body.innerText;if(window.AndroidBridge){window.AndroidBridge.sendToAI(questionText);}})();"
+            try {
+                inProcessWebView.post {
+                    inProcessWebView.evaluateJavascript(extractJs, null)
+                }
+                return
+            } catch (_: Exception) {
+            }
+        }
+
+        // Browser eksternal (Chrome/Brave) tidak mengizinkan cross-process WebView.evaluateJavascript
+        isWebSolveMode = false
+        Toast.makeText(this, "Gagal inject WebView, gunakan mode Vision Screenshot.", Toast.LENGTH_SHORT).show()
+        startAutoSolveLoop()
+    }
+
+    private fun findWebViewNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null || isOwnPackageBlocked(node)) return null
+        val cls = node.className?.toString().orEmpty()
+        if (cls.contains("WebView", ignoreCase = true)) return node
+        for (i in 0 until node.childCount) {
+            val found = findWebViewNode(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private var highlightOverlayView: View? = null
+
+    fun showHighlightBox(rect: Rect) {
+        if (rect.width() <= 4 || rect.height() <= 4) return
+        runOnMain {
+            if (!isServiceBound) return@runOnMain
+            hideHighlightBoxInternal()
+            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager).also {
+                windowManager = it
+            }
+            val density = resources.displayMetrics.density
+            val strokePx = (4 * density).toInt().coerceAtLeast(2)
+            val radiusPx = 8f * density
+            val box = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(Color.TRANSPARENT)
+                    setStroke(strokePx, Color.parseColor("#00FF00"))
+                    cornerRadius = radiusPx
+                }
+            }
+            val params = WindowManager.LayoutParams(
+                rect.width().coerceAtLeast(16),
+                rect.height().coerceAtLeast(16),
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = rect.left.coerceAtLeast(0)
+                y = rect.top.coerceAtLeast(0)
+            }
+            try {
+                wm.addView(box, params)
+                highlightOverlayView = box
+            } catch (_: Exception) {
+                highlightOverlayView = null
+            }
+        }
+    }
+
+    fun hideHighlightBox() {
+        runOnMain { hideHighlightBoxInternal() }
+    }
+
+    private fun hideHighlightBoxInternal() {
+        val v = highlightOverlayView ?: return
+        highlightOverlayView = null
+        try {
+            val wm = windowManager ?: (getSystemService(WINDOW_SERVICE) as WindowManager)
+            if (v.isAttachedToWindow || v.parent != null) {
+                wm.removeView(v)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun injectWebHighlightJs(index: Int): Boolean {
+        val wv = attachedWebViewRef?.get() ?: return false
+        val js = """
+            (function(index) {
+                document.querySelectorAll('.clestial-highlight').forEach(function(el) {
+                    el.style.border = '';
+                    el.style.boxShadow = '';
+                    el.classList.remove('clestial-highlight');
+                });
+                var btn = document.querySelector('[data-cy="option-' + index + '"]') || document.querySelectorAll('[role="radio"], .option-container')[index];
+                if (btn) {
+                    btn.style.border = '4px solid #00FF00';
+                    btn.style.borderRadius = '8px';
+                    btn.style.boxShadow = '0px 0px 15px #00FF00';
+                    btn.classList.add('clestial-highlight');
+                }
+            })($index);
+        """.trimIndent()
+        wv.post {
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Exception) {
+            }
+        }
+        return true
+    }
+
+    private fun injectWebClickJs(index: Int, isComplex: Boolean): Boolean {
+        val wv = attachedWebViewRef?.get() ?: return false
+        val js = if (isComplex) {
+            """
+            (function(index){
+                var el = document.querySelector('[data-cy="option-' + index + '"]') || document.querySelectorAll('[role="radio"], [role="checkbox"], .option-container')[index];
+                if (!el) return;
+                var r = el.getBoundingClientRect();
+                var opts = {bubbles:true, cancelable:true, view:window, clientX:r.left+r.width/2, clientY:r.top+r.height/2};
+                ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+                    el.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, opts) : new MouseEvent(t, opts));
+                });
+            })($index);
+            """.trimIndent()
+        } else {
+            """
+            (function(index){
+                var btn = document.querySelector('[data-cy="option-' + index + '"]');
+                if (btn) {
+                    btn.click();
+                } else {
+                    var options = document.querySelectorAll('[role="radio"], .option-container');
+                    if (options[index]) options[index].click();
+                }
+            })($index);
+            """.trimIndent()
+        }
+        wv.post {
+            try {
+                wv.evaluateJavascript(js, null)
+            } catch (_: Exception) {
+            }
+        }
+        return true
+    }
+
     fun startAutoSolveLoop() {
         if (!::prefs.isInitialized) prefs = Prefs(this)
         isPaused = false
@@ -547,7 +739,9 @@ class AutoScannerService : AccessibilityService() {
 
     fun stopGeneration() {
         isContinuousRunning = false
+        isWebSolveMode = false
         isScanningOrAnswering = false
+        hideHighlightBox()
         pendingClickRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingClickRunnable = null
         pendingLoopRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -572,6 +766,7 @@ class AutoScannerService : AccessibilityService() {
 
     private fun runAutoSolveLoopStep() {
         if (!isContinuousRunning || isPaused) return
+        hideHighlightBox()
         val root = rootInActiveWindow
         val pinned = isScreenPinned()
         val nodes = if (root != null) collectNodesDeep(root) else emptyList()
@@ -1106,6 +1301,17 @@ class AutoScannerService : AccessibilityService() {
 
             AiRouterClient.ExamQuestionType.PG_KOMPLEKS -> {
                 val letters = parsed.letters
+                if (isWebSolveMode && letters.isNotEmpty() && attachedWebViewRef?.get() != null) {
+                    var injectedAny = false
+                    letters.forEach { ch ->
+                        val idx = (ch.uppercaseChar() - 'A').coerceIn(0, 4)
+                        if (injectWebClickJs(idx, isComplex = true)) injectedAny = true
+                    }
+                    if (injectedAny) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 600L)
+                        return
+                    }
+                }
                 if (letters.isNotEmpty()) {
                     clickCheckBoxesSequentially(nodes, root, letters, 0, matchedCount = 0) { allClicked ->
                         if (allClicked) {
@@ -1122,19 +1328,48 @@ class AutoScannerService : AccessibilityService() {
             AiRouterClient.ExamQuestionType.PG -> {
                 val editableNode = findEditableNode(root)
                 val singleLetter = parsed.letters.firstOrNull()
+                if (isWebSolveMode && singleLetter != null) {
+                    val idx = (singleLetter.uppercaseChar() - 'A').coerceIn(0, 4)
+                    if (injectWebHighlightJs(idx)) {
+                        if (prefs.showHighlightEnabled) {
+                            isContinuousRunning = false
+                            broadcastAutoSolveState("Kotak Hijau ditandai — klik manual", formattedReply, false)
+                            return
+                        }
+                        mainHandler.postDelayed({
+                            if (!isContinuousRunning || isPaused) return@postDelayed
+                            if (injectWebClickJs(idx, isComplex = false)) {
+                                mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                            }
+                        }, 500L)
+                        return
+                    }
+                }
                 val targetNode = if (isWaygroundScreen(nodes)) {
                     null
                 } else {
                     findMatchingTargetNodeWithFallback(root, nodes, singleLetter, parsed.keyRaw)
                 }
                 if (targetNode != null) {
-                    clickChoiceNodeDirectOrGesture(targetNode) { clicked ->
-                        if (clicked) {
-                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                        } else {
-                            abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
-                        }
+                    val rect = Rect()
+                    targetNode.getBoundsInScreen(rect)
+                    showHighlightBox(rect)
+                    if (prefs.showHighlightEnabled) {
+                        isContinuousRunning = false
+                        broadcastAutoSolveState("Kotak Hijau ditandai — klik manual", formattedReply, false)
+                        return
                     }
+                    mainHandler.postDelayed({
+                        if (!isContinuousRunning || isPaused) return@postDelayed
+                        clickChoiceNodeDirectOrGesture(targetNode) { clicked ->
+                            hideHighlightBox()
+                            if (clicked) {
+                                mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                            } else {
+                                abortLoopOnMissingAnswer("Jawaban tidak ditemukan di layar", formattedReply)
+                            }
+                        }
+                    }, 500L)
                 } else if (isWaygroundScreen(nodes) && singleLetter != null) {
                     verifyWaygroundBarAndTap(singleLetter, formattedReply)
                 } else if (editableNode != null && fallbackEssay.isNotEmpty()) {
@@ -1408,14 +1643,32 @@ class AutoScannerService : AccessibilityService() {
             val (sw, sh) = getScreenDimensions()
             val tapX = sw * 0.50f
             val clampedY = tapY.coerceIn(1f, (sh - 1).coerceAtLeast(1).toFloat())
-            Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter ($label) di ($tapX, $clampedY)")
-            dispatchBlindTap(tapX, clampedY) { clicked ->
-                if (clicked) {
-                    mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                } else {
-                    abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
-                }
+            val barHalfH = (sh * 0.036f).toInt().coerceAtLeast(36)
+            val barMarginX = (sw * 0.04f).toInt().coerceAtLeast(16)
+            val barRect = Rect(
+                barMarginX,
+                (clampedY - barHalfH).toInt().coerceAtLeast(0),
+                (sw - barMarginX).coerceAtLeast(barMarginX + 20),
+                (clampedY + barHalfH).toInt().coerceAtMost(sh)
+            )
+            showHighlightBox(barRect)
+            if (prefs.showHighlightEnabled) {
+                isContinuousRunning = false
+                broadcastAutoSolveState("Kotak Hijau ditandai — klik manual", formattedReply, false)
+                return@tapAtY
             }
+            mainHandler.postDelayed({
+                if (!isContinuousRunning || isPaused) return@postDelayed
+                Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter ($label) di ($tapX, $clampedY)")
+                dispatchBlindTap(tapX, clampedY) { clicked ->
+                    hideHighlightBox()
+                    if (clicked) {
+                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                    } else {
+                        abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
+                    }
+                }
+            }, 500L)
         }
         val tapBarByPos: (Int) -> Unit = { pos1Based ->
             val idx = (pos1Based - 1).coerceIn(0, 3)

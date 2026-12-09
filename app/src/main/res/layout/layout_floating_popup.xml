@@ -1300,6 +1300,28 @@
                     android:layout_height="wrap_content" />
             </LinearLayout>
 
+            <!-- Baris 3b: Toggle Tampilkan Kotak Hijau -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Tampilkan Kotak Hijau"
+                    android:textColor="#E2E8F0"
+                    android:textSize="12sp" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/switchShowHighlight"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </LinearLayout>
+
             <!-- Baris 4: Dua tombol mode Auto-Klik Layar vs Kunci & Salin Saja -->
             <LinearLayout
                 android:layout_width="match_parent"
@@ -1487,6 +1509,21 @@
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnWebSolveMode"
+                android:layout_width="match_parent"
+                android:layout_height="34dp"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_floating_pill"
+                android:minHeight="0dp"
+                android:minWidth="0dp"
+                android:stateListAnimator="@null"
+                android:text="🌐 Web Solve (DOM Injection)"
+                android:textAllCaps="false"
+                android:textColor="#D1A3FF"
+                android:textSize="11.5sp"
                 android:textStyle="bold" />
 
             <!-- Baris 7: TextView Status -->

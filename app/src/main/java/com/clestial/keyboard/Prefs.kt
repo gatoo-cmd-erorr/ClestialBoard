@@ -311,6 +311,11 @@ class Prefs(context: Context) {
         get() = readBool(KEY_HIDE_NAVIGATION, true)
         set(value) = writeBool(KEY_HIDE_NAVIGATION, value)
 
+    /** Tampilkan kotak hijau penanda jawaban tanpa auto-klik. */
+    var showHighlightEnabled: Boolean
+        get() = readBool(KEY_SHOW_HIGHLIGHT, false)
+        set(value) = writeBool(KEY_SHOW_HIGHLIGHT, value)
+
     /** Engine pemecah soal ABCD: [ENGINE_AI] (AI / ChatGPT) atau [ENGINE_LOCAL] (Lokal Eksak). */
     var autoAnswerEngine: String
         get() = readString(KEY_AUTO_ANSWER_ENGINE, ENGINE_AI)
@@ -577,6 +582,7 @@ class Prefs(context: Context) {
         const val KEY_AUTO_ANSWER_ENGINE = "auto_answer_engine"
         const val KEY_ANTI_DETECT = "anti_detect_enabled"
         const val KEY_HIDE_NAVIGATION = "hide_navigation_enabled"
+        const val KEY_SHOW_HIGHLIGHT = "show_highlight_enabled"
         const val DELAY_RANDOM = -1
         const val MODE_AUTO_CLICK = "auto_click"
         const val MODE_KEY_ONLY = "key_only"
