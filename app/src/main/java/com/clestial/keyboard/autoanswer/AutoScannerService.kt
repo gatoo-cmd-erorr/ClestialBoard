@@ -1655,20 +1655,20 @@ class AutoScannerService : AccessibilityService() {
             if (prefs.showHighlightEnabled) {
                 isContinuousRunning = false
                 broadcastAutoSolveState("Kotak Hijau ditandai — klik manual", formattedReply, false)
-                return@tapAtY
-            }
-            mainHandler.postDelayed({
-                if (!isContinuousRunning || isPaused) return@postDelayed
-                Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter ($label) di ($tapX, $clampedY)")
-                dispatchBlindTap(tapX, clampedY) { clicked ->
-                    hideHighlightBox()
-                    if (clicked) {
-                        mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
-                    } else {
-                        abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
+            } else {
+                mainHandler.postDelayed({
+                    if (!isContinuousRunning || isPaused) return@postDelayed
+                    Log.i("AutoScannerService", "Wayground verified tap opsi $targetLetter ($label) di ($tapX, $clampedY)")
+                    dispatchBlindTap(tapX, clampedY) { clicked ->
+                        hideHighlightBox()
+                        if (clicked) {
+                            mainHandler.postDelayed({ proceedToNextOrFinish() }, 500L)
+                        } else {
+                            abortLoopOnMissingAnswer("Gagal tap opsi Wayground", formattedReply)
+                        }
                     }
-                }
-            }, 500L)
+                }, 500L)
+            }
         }
         val tapBarByPos: (Int) -> Unit = { pos1Based ->
             val idx = (pos1Based - 1).coerceIn(0, 3)
