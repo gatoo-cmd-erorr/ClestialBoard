@@ -629,6 +629,9 @@ class AutoScannerService : AccessibilityService() {
                         }
                         if (bmp != null) {
                             solveLoopWithCloudflareVision(bmp, currentStem, hasImage, isStitched)
+                        } else if (screenText.length >= 20) {
+                            Log.i("AutoScannerService", "Long-Screen diblokir/gagal -> fallback ke Text API (len=${screenText.length})")
+                            solveLoopWithTextApi(screenText)
                         } else {
                             stopLoopWithError(errMsg ?: "Gagal Silent Screenshot Long-Screen (kemungkinan diblokir FLAG_SECURE)")
                         }
@@ -641,6 +644,9 @@ class AutoScannerService : AccessibilityService() {
                         }
                         if (bmp != null) {
                             solveLoopWithCloudflareVision(bmp, currentStem, hasImage, isLongScreen = false)
+                        } else if (screenText.length >= 20) {
+                            Log.i("AutoScannerService", "Silent Screenshot diblokir/gagal -> fallback ke Text API (len=${screenText.length})")
+                            solveLoopWithTextApi(screenText)
                         } else {
                             // DILARANG membuka Intent apapun (MediaProjection dihapus total); tampilkan error di panel keyboard
                             stopLoopWithError(errMsg ?: "Gagal Silent Screenshot (kemungkinan diblokir FLAG_SECURE)")
